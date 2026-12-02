@@ -82,7 +82,7 @@ void lua_plugin::init_message_factory()
 MapSvr relies heavily on Protobuf-defined types, so we auto-generate Lua type annotations
 (including enums) from the `.proto` files.
 
-The [generate_proto_lua.js](./generate_proto_lua.js) script reads all `.proto` files under the
+The [generate_proto_lua.js](./tools/generate_proto_lua.js) script reads all `.proto` files under the
 [protocol/](./protocol/) directory and generates corresponding Lua files into
 [ProtoLua/](./lua/ProtoLua/).
 

@@ -47,7 +47,7 @@ fi
 
 # Build process
 echo "=== Step 1/6: Generate Lua Protobuf types ==="
-node ./generate_proto_lua.js ./protocol/ ./lua/ProtoLua/
+node ./tools/generate_proto_lua.js ./protocol/ ./lua/ProtoLua/
 
 echo "=== Step 2/6: Copy MapSvr files to Avant ==="
 ./copy_mapsvr2avant.sh
