@@ -17,7 +17,7 @@ WORKDIR /mapsvrgo/
 RUN chmod +x ./*.sh
 RUN ./copy_mapsvr2avant.sh
 
-# for tools/generate_proto_lua.js
+# for codegen/generate_proto_lua.js
 WORKDIR /mapsvrgo
 RUN make clean && make
 

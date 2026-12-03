@@ -123,7 +123,7 @@ The `Async` module provides a managed coroutine scheduler (`CoroutineMgr`) to ha
 │   └── mapper/                    # Safe SQL builder translating Proto to PostgreSQL
 ├── config/                        # Service configs (main.ini, ipc.json)
 ├── testing/                       # TypeScript/Node.js client test suite
-├── tools/                         # Build/codegen utilities (generate_proto_lua.js)
+├── codegen/                       # Build/codegen utilities (generate_proto_lua.js)
 ├── src/app/                       # C++ Avant custom plugins (lua_plugin.cpp)
 └── avant_dir/                     # Upstream Avant Framework (Git Submodule - DO NOT COMMIT)
 ```

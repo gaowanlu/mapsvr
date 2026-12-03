@@ -21,19 +21,19 @@ Run from the project root:
 make proto
 
 # Direct invocation: directory mode
-node ./tools/generate_proto_lua.js ./protocol ./bin/lua/ProtoLua
+node ./codegen/generate_proto_lua.js ./protocol ./bin/lua/ProtoLua
 
 # Single-file mode (does not update ProtoLuaImport.lua)
-node ./tools/generate_proto_lua.js ./protocol/proto_example.proto ./bin/lua/ProtoLua
+node ./codegen/generate_proto_lua.js ./protocol/proto_example.proto ./bin/lua/ProtoLua
 
 # With no arguments, default paths are used (relative to the project root)
-node ./tools/generate_proto_lua.js
+node ./codegen/generate_proto_lua.js
 ```
 
 Argument format:
 
 ```text
-node tools/generate_proto_lua.js [<proto file or directory> [<output directory>]]
+node codegen/generate_proto_lua.js [<proto file or directory> [<output directory>]]
 ```
 
 - No arguments: input is `protocol/`, output is `bin/lua/ProtoLua/`
@@ -41,7 +41,7 @@ node tools/generate_proto_lua.js [<proto file or directory> [<output directory>]
 - Two arguments: input and output directories, respectively
 - More than two arguments: exits with an error
 
-Default paths are resolved relative to the script's own directory (the `tools/` directory at the project root);
+Default paths are resolved relative to the script's own directory (the `codegen/` directory at the project root);
 explicitly provided relative paths are resolved relative to the current working directory.
 
 ## Output Files
