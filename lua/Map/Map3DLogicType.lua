@@ -36,6 +36,9 @@
 ---@field lastChatMS     integer | nil     上一次发送聊天消息的时间(ms), 用于限频
 ---@field lastShootMS    integer | nil     上一次射击的时间(ms), 用于开火限频
 ---@field sleepBedId     string | nil      正在睡的床ID (nil=未睡觉), 非nil时该玩家被服务器冻结
+---@field hp             integer           当前HP
+---@field maxHp          integer           最大HP
+---@field lastInputMS    integer | nil     上一次接收输入的时间(ms), 用于输入限频
 
 ---@class Map3DBulletType
 ---@field bulletId        string

@@ -5,3 +5,6 @@ log/
 .vscode/
 lua_demo/
 !thirdparty/avant
+
+# 运行时日志
+server_output.log

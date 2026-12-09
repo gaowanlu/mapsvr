@@ -109,10 +109,25 @@ function Map3D:GetFireCooldownMS()
     return 150
 end
 
+-- 获取输入限频（单位：ms）: 同一玩家两条输入的最小间隔,
+-- 防止恶意客户端按网络速率刷输入消息打满单线程 Other VM
+-- (服务器每 tick 只用最新 dir, 丢弃过快输入不影响移动)
+---@return integer
+function Map3D:GetInputRateLimitMS()
+    return 20
+end
+
 -- 获取单地图存活子弹上限: 达到后拒绝新射击 (兜底, 防止 tick 成本随子弹数无界增长)
 ---@return integer
 function Map3D:GetMaxBulletsPerMap()
     return 200
+end
+
+-- 获取单地图玩家数上限: 达到后拒绝新玩家进入
+-- (分离碰撞与状态广播均为 O(n²), 限制人数防止单地图资源耗尽)
+---@return integer
+function Map3D:GetMaxPlayersPerMap()
+    return 32
 end
 
 -- 获取子弹碰撞半径
@@ -128,10 +143,19 @@ function Map3D:GetBulletLifeTime()
     return 1000
 end
 
--- 获取子弹速度Ratio
+-- 获取子弹速度Ratio: 子弹速度 = speedRatio/1000 单位/ms (即 speedRatio 单位/秒)
+-- 定为 1000 (子弹 1000 单位/秒, 约为玩家 7 单位/秒的 143 倍):
+-- 每个 tick 位移 = 1000/1000*50 = 50 单位, 最大射程 200 单位需 4 个 tick,
+-- 保证子弹存活多 tick, 使 UpdateBullets 的逐 tick 位置广播真正生效 (而非一个 tick 飞完全程)
 ---@return integer
 function Map3D:GetBulletSpeedRatio()
-    return 50000
+    return 1000
+end
+
+-- 获取子弹伤害
+---@return integer
+function Map3D:GetBulletDamage()
+    return 100
 end
 
 ---@return Map3DDbDataType
@@ -216,6 +240,9 @@ end
 -- 出生点环形错开参数
 local SPAWN_RING_RADIUS = 14 -- 出生环半径(本地坐标), 落在地图中心无掩体的开阔区
 local SPAWN_RING_SLOTS = 20  -- 环上的出生槽位数
+-- 出生槽位最小间隔距离: 有其他玩家在该距离内则此槽位视为"已占用"
+-- (略小于相邻槽位间的弧长距离 2*pi*14/20 ≈ 4.4, 保证相邻槽位互不排斥)
+local SPAWN_MIN_SEPARATION = 3
 
 --- 计算出生点 (绝对坐标)
 --- 首个玩家出生在地图中心, 后续玩家按序号在中心周围环形错开,
@@ -236,21 +263,82 @@ function Map3D:FindSpawnPoint(index)
     return { x = x + SPAWN_RING_RADIUS * math.cos(angle), y = y, z = z + SPAWN_RING_RADIUS * math.sin(angle) }
 end
 
+--- 找一个可用的出生点: 从"其他玩家数"对应的环槽开始顺序扫描,
+--- 取第一个无其他玩家进入 SPAWN_MIN_SEPARATION 范围内的槽位;
+--- 槽位全被占用(玩家数>槽位数)时退化为取距其他玩家最远的槽位。
+--- 加入与重生共用本函数, 保证两处槽位语义一致 (避免"已有玩家数"与
+--- "含自己玩家数"相差1导致两人同槽出生)
+---@param userId string 要排除的玩家userId (加入/重生者自己)
+---@return Vec3f
+function Map3D:FindFreeSpawnPoint(userId)
+    local otherCount = 0
+    for _, other in pairs(self.players) do
+        if other.userId ~= userId then
+            otherCount = otherCount + 1
+        end
+    end
+
+    -- 空地图: 直接在地图中心出生 (与原 FindSpawnPoint(0) 语义一致)
+    if otherCount == 0 then
+        return self:FindSpawnPoint(0)
+    end
+
+    -- 默认取首个候选槽位的点位, 避免 bestPoint 为 nil
+    local bestPoint = self:FindSpawnPoint(otherCount % SPAWN_RING_SLOTS)
+    ---@type number
+    local bestMinDist = -1
+    for i = 0, SPAWN_RING_SLOTS - 1 do
+        local slot = (otherCount + i) % SPAWN_RING_SLOTS
+        local point = self:FindSpawnPoint(slot)
+
+        local occupied = false
+        local minDist = math.huge
+        for _, other in pairs(self.players) do
+            if other.userId ~= userId then
+                local dx = other.pos.x - point.x
+                local dz = other.pos.z - point.z
+                local d2 = dx * dx + dz * dz
+                if d2 < minDist then
+                    minDist = d2
+                end
+                if d2 < SPAWN_MIN_SEPARATION * SPAWN_MIN_SEPARATION then
+                    occupied = true
+                end
+            end
+        end
+
+        if not occupied then
+            return point
+        end
+        if minDist > bestMinDist then
+            bestMinDist = minDist
+            bestPoint = point
+        end
+    end
+
+    return bestPoint
+end
+
 -- 新玩家加入地图
 ---@param userId string
----@return boolean
+---@return integer 错误码 (ProtoLua_ProtoErrCode.OK 表示成功)
 function Map3D:PlayerJoinMap(userId)
     if self:GetMapPlayerByUserId(userId) ~= nil then
         Log:Error("Map3D PlayerJoinMap id %s userId %s already in map", tostring(self.MapDbData.id), tostring(userId))
-        return false
+        return ProtoLua_ProtoErrCode.ERR_UNKNOW
     end
 
-    -- 统计当前地图内玩家数, 用于环形错开出生点
+    -- 玩家数上限: 达到后拒绝进入
     local playerCount = 0
     for _ in pairs(self.players) do
         playerCount = playerCount + 1
     end
-    local spawnPoint = self:FindSpawnPoint(playerCount)
+    if playerCount >= self:GetMaxPlayersPerMap() then
+        Log:Error("Map3D[%d] player cap reached, cannot join", tostring(self.MapDbData.id))
+        return ProtoLua_ProtoErrCode.ERR_MAP_FULL
+    end
+
+    local spawnPoint = self:FindFreeSpawnPoint(userId)
 
     ---@type Map3DPlayerType
     local newMap3DPlayer = {
@@ -268,6 +356,8 @@ function Map3D:PlayerJoinMap(userId)
         maxSpeed = 7,
         accel = 1,
         friction = 1.0,
+        hp = 200,
+        maxHp = 200,
         -- 匹配客户端人物模型宽度
         bodyRadius = 1.0,
         -- 记录地面Y，用于服务器的重力模拟
@@ -280,7 +370,7 @@ function Map3D:PlayerJoinMap(userId)
     end
     Map3DOctree.OcInsert(self.map3DOctree, newMap3DPlayer)
 
-    return true
+    return ProtoLua_ProtoErrCode.OK
 end
 
 -- 玩家离开地图
@@ -290,6 +380,10 @@ function Map3D:PlayerExitMap(userId)
     ---@type Map3DPlayerType
     local targetPlayer = self.players[userId]
     if targetPlayer ~= nil then
+        -- 若玩家正在睡觉, 先释放床 (清空 bed.sleeper / player.sleepBedId 并广播), 防止床被永久占用
+        if targetPlayer.sleepBedId ~= nil then
+            Map3DLogicBed.WakePlayer(self, userId)
+        end
         if targetPlayer.map3DOctree ~= nil then
             Map3DOctree.RemoveItemFromList(targetPlayer.map3DOctree, targetPlayer.userId)
             targetPlayer.map3DOctree = nil
@@ -310,7 +404,15 @@ function Map3D:MapPlayerInput(userId, dirX, dirY, dirZ, seq, clientTime)
     local map3DPlayer = self.players[userId]
     if map3DPlayer == nil then return end
 
-    if map3DPlayer.lastSeq >= avant.UINT32_MAX then
+    -- 输入限频: 同一玩家两条输入至少间隔 GetInputRateLimitMS() ms, 防止恶意客户端按网络速率刷输入消息
+    local now = TimeMgr.GetMS()
+    if map3DPlayer.lastInputMS ~= nil and now - map3DPlayer.lastInputMS < self:GetInputRateLimitMS() then
+        return
+    end
+    map3DPlayer.lastInputMS = now
+
+    -- seq 接近 uint32 上限时回绕重置, 留出余量避免客户端用 max-1 永久冻结移动
+    if map3DPlayer.lastSeq >= avant.UINT32_MAX - 1024 then
         map3DPlayer.lastSeq = 0
     end
 
@@ -525,6 +627,11 @@ function Map3D:PlayerShoot(shooterId, dirX, dirY, dirZ, shootDist)
     local shooter = self:GetMapPlayerByUserId(shooterId)
     if shooter == nil then return nil end
 
+    -- 睡觉中的玩家被服务器冻结, 不能射击
+    if shooter.sleepBedId ~= nil then
+        return nil
+    end
+
     -- 开火限频: 同一玩家两次射击至少间隔 GetFireCooldownMS() ms,
     -- 防止恶意客户端按网络速率刷射击消息打满单线程 Other VM (与聊天限频同一模式)
     local now = TimeMgr.GetMS()
@@ -604,12 +711,12 @@ function Map3D:PlayerShoot(shooterId, dirX, dirY, dirZ, shootDist)
     local bulletPayload = {
         bulletId = bulletId,
         shooterId = shooterId,
-        x = math.floor(newBullet.pos.x),
-        y = math.floor(newBullet.pos.y),
-        z = math.floor(newBullet.pos.z),
-        dirX = math.floor(newBullet.dir.x * 10000),
-        dirY = math.floor(newBullet.dir.y * 10000),
-        dirZ = math.floor(newBullet.dir.z * 10000),
+        x = math.floor(newBullet.pos.x + 0.5),
+        y = math.floor(newBullet.pos.y + 0.5),
+        z = math.floor(newBullet.pos.z + 0.5),
+        dirX = math.floor(newBullet.dir.x * 10000 + 0.5),
+        dirY = math.floor(newBullet.dir.y * 10000 + 0.5),
+        dirZ = math.floor(newBullet.dir.z * 10000 + 0.5),
         lifeTime = tostring(newBullet.lifeTime),
         spawnTime = tostring(now)
     }
@@ -806,12 +913,12 @@ function Map3D:UpdateBullets()
             local playersPayload = {
                 bulletId = bulletId,
                 shooterId = bullet.shooterId,
-                x = math.floor(bullet.pos.x),
-                y = math.floor(bullet.pos.y),
-                z = math.floor(bullet.pos.z),
-                dirX = math.floor(bullet.dir.x * 10000),
-                dirY = math.floor(bullet.dir.y * 10000),
-                dirZ = math.floor(bullet.dir.z * 10000),
+                x = math.floor(bullet.pos.x + 0.5),
+                y = math.floor(bullet.pos.y + 0.5),
+                z = math.floor(bullet.pos.z + 0.5),
+                dirX = math.floor(bullet.dir.x * 10000 + 0.5),
+                dirY = math.floor(bullet.dir.y * 10000 + 0.5),
+                dirZ = math.floor(bullet.dir.z * 10000 + 0.5),
                 lifeTime = tostring(bullet.lifeTime - (timeMS - bullet.spawnTime)),
                 spawnTime = tostring(bullet.spawnTime)
             }
@@ -1042,9 +1149,9 @@ function Map3D:NotifyBulletWallHit(bulletId, shooterId, pos)
     local wallHitPayload = {
         bulletId = bulletId,
         shooterId = shooterId,
-        x = math.floor(pos.x),
-        y = math.floor(pos.y),
-        z = math.floor(pos.z)
+        x = math.floor(pos.x + 0.5),
+        y = math.floor(pos.y + 0.5),
+        z = math.floor(pos.z + 0.5)
     }
 
     for _, pl in pairs(list) do
@@ -1058,22 +1165,66 @@ function Map3D:NotifyBulletWallHit(bulletId, shooterId, pos)
     end
 end
 
--- 通知玩家被击中
+--- 玩家死亡重生: 位置重置到出生点, HP 回满, 速度/方向清零, 重插八叉树
+---@param userId string
+function Map3D:RespawnPlayer(userId)
+    local mapPlayer = self:GetMapPlayerByUserId(userId)
+    if mapPlayer == nil then return end
+
+    -- 防御: 若玩家仍处于睡眠状态则先释放床 (睡觉玩家免疫子弹, 理论不可达),
+    -- 防止重生后床被永久占用
+    if mapPlayer.sleepBedId ~= nil then
+        Map3DLogicBed.WakePlayer(self, userId)
+    end
+
+    -- 出生点: 与加入共用同一槽位语义 (按占用情况选槽, 避免两人同槽出生)
+    local spawnPoint = self:FindFreeSpawnPoint(userId)
+
+    mapPlayer.pos.x = spawnPoint.x
+    mapPlayer.pos.y = spawnPoint.y
+    mapPlayer.pos.z = spawnPoint.z
+    mapPlayer.prevPos.x = spawnPoint.x
+    mapPlayer.prevPos.y = spawnPoint.y
+    mapPlayer.prevPos.z = spawnPoint.z
+    mapPlayer.v.x = 0
+    mapPlayer.v.y = 0
+    mapPlayer.v.z = 0
+    mapPlayer.dir.x = 0
+    mapPlayer.dir.y = 0
+    mapPlayer.dir.z = 0
+    mapPlayer.hp = mapPlayer.maxHp
+
+    -- 位置变了, 重插八叉树
+    self:UpdatePlayerOctree(mapPlayer)
+end
+
+-- 通知玩家被击中: 应用伤害, 广播真实 hp, 死亡则重生
 function Map3D:NotifyPlayerHit(bulletId, targetId, pos)
     local MsgHandler = require("MsgHandlerLogic")
     local PlayerMgr = require("PlayerMgrLogic")
 
+    local mapPlayer = self:GetMapPlayerByUserId(targetId)
+    if mapPlayer == nil then return end
     local targetPlayer = PlayerMgr.GetPlayerByUserId(targetId)
     if targetPlayer == nil then return end
+
+    -- 应用伤害
+    local damage = self:GetBulletDamage()
+    mapPlayer.hp = mapPlayer.hp - damage
+    local died = false
+    if mapPlayer.hp <= 0 then
+        mapPlayer.hp = 0
+        died = true
+    end
 
     ---@type ProtoLua_ProtoCSMap3DNotifyHitPlayer
     local hitProto = {
         bulletId = bulletId,
         targetId = targetId,
-        damage = 100,
-        targetX = math.floor(pos.x),
-        targetY = math.floor(pos.y),
-        targetZ = math.floor(pos.z)
+        damage = damage,
+        targetX = math.floor(pos.x + 0.5),
+        targetY = math.floor(pos.y + 0.5),
+        targetZ = math.floor(pos.z + 0.5)
     }
     MsgHandler:Send2Client(
         targetPlayer:GetClientGID(), targetPlayer:GetWorkerIdx(), ProtoLua_ProtoCmd.PROTO_CMD_CS_MAP3D_NOTIFY_HIT_PLAYER,
@@ -1083,17 +1234,22 @@ function Map3D:NotifyPlayerHit(bulletId, targetId, pos)
     ---@type ProtoLua_ProtoCSMap3DNotifyPlayerHurt
     local hurtProto = {
         targetId = targetId,
-        hp = 90,
-        maxHp = 200,
-        damage = 100,
-        x = math.floor(pos.x),
-        y = math.floor(pos.y),
-        z = math.floor(pos.z)
+        hp = mapPlayer.hp,
+        maxHp = mapPlayer.maxHp,
+        damage = damage,
+        x = math.floor(pos.x + 0.5),
+        y = math.floor(pos.y + 0.5),
+        z = math.floor(pos.z + 0.5)
     }
     MsgHandler:Send2Client(
         targetPlayer:GetClientGID(), targetPlayer:GetWorkerIdx(),
         ProtoLua_ProtoCmd.PROTO_CMD_CS_MAP3D_NOTIFY_PLAYER_HURT, hurtProto
     )
+
+    -- 死亡: 重生 (位置重置到出生点, HP 回满), 重生后的真实HP随周期状态同步下发
+    if died then
+        self:RespawnPlayer(targetId)
+    end
 end
 
 ---@param timeMS integer
@@ -1131,18 +1287,22 @@ function Map3D:FixedUpdate(timeMS)
         for _, o in ipairs(list) do
             ---@type Map3DPlayerType
             local pl = self.players[o.userId]
-            playersPayload[#playersPayload + 1] = {
-                userId = pl.userId,
-                x = math.floor(pl.pos.x),
-                y = math.floor(pl.pos.y),
-                z = math.floor(pl.pos.z),
-                -- 速度×VEL_DATA_SCALE(1000)后取整: 原始速度多为小数, 直接 floor 正负量化不对称
-                vX = math.floor(pl.v.x * VEL_DATA_SCALE),
-                vY = math.floor(pl.v.y * VEL_DATA_SCALE),
-                vZ = math.floor(pl.v.z * VEL_DATA_SCALE),
-                lastSeq = pl.lastSeq,
-                lastClientTime = pl.lastClientTime
-            }
+            if pl ~= nil then
+                playersPayload[#playersPayload + 1] = {
+                    userId = pl.userId,
+                    x = math.floor(pl.pos.x + 0.5),
+                    y = math.floor(pl.pos.y + 0.5),
+                    z = math.floor(pl.pos.z + 0.5),
+                    -- 速度×VEL_DATA_SCALE(1000)后四舍五入: 直接 floor 正负量化不对称, +0.5 取整对称
+                    vX = math.floor(pl.v.x * VEL_DATA_SCALE + 0.5),
+                    vY = math.floor(pl.v.y * VEL_DATA_SCALE + 0.5),
+                    vZ = math.floor(pl.v.z * VEL_DATA_SCALE + 0.5),
+                    lastSeq = pl.lastSeq,
+                    lastClientTime = pl.lastClientTime,
+                    hp = pl.hp,
+                    maxHp = pl.maxHp
+                }
+            end
         end
 
         ---@type ProtoLua_ProtoCSMap3DNotifyStateData

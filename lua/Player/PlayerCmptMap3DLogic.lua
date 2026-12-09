@@ -57,8 +57,9 @@ function PlayerCmptMap3D:EnterNewMap(mapId)
         return ProtoLua_ProtoErrCode.ERR_TARGET_MAP_NOT_FOUND
     end
 
-    if map:PlayerJoinMap(self:GetPlayer():GetUserId()) ~= true then
-        return ProtoLua_ProtoErrCode.ERR_UNKNOW
+    local joinRet = map:PlayerJoinMap(self:GetPlayer():GetUserId())
+    if joinRet ~= ProtoLua_ProtoErrCode.OK then
+        return joinRet
     end
 
     local mapPlayer = map:GetMapPlayerByUserId(self:GetPlayer():GetUserId())
@@ -151,19 +152,27 @@ function PlayerCmptMap3D:MapInputReq(message)
 end
 
 ---@param message ProtoLua_ProtoCSReqMap3DShoot
+---@return table 射击结果 { ret = 错误码, damage = 伤害 }
 function PlayerCmptMap3D:MapShootReq(message)
     -- 如果目前没有加入任何地图则直接拒绝处理
     if false == self:HasInMap() then
-        return
+        return { ret = ProtoLua_ProtoErrCode.ERR_UNKNOW, damage = 0 }
     end
 
     ---@type Map3D
     local currMap = Map3DMgr.GetMap(self.nowMapId)
     if currMap == nil then
-        return
+        return { ret = ProtoLua_ProtoErrCode.ERR_UNKNOW, damage = 0 }
     end
 
-    currMap:PlayerShoot(self:GetPlayer():GetUserId(), message.dirX, message.dirY, message.dirZ, message.shootDist)
+    local bulletId = currMap:PlayerShoot(self:GetPlayer():GetUserId(), message.dirX, message.dirY, message.dirZ, message.shootDist)
+    -- PlayerShoot 返回 nil 表示射击被拒绝 (开火冷却/子弹上限/无效距离/睡觉中)
+    if bulletId == nil then
+        return { ret = ProtoLua_ProtoErrCode.ERR_UNKNOW, damage = 0 }
+    end
+
+    -- 射击成功: 子弹已生成, 返回真实伤害
+    return { ret = ProtoLua_ProtoErrCode.OK, damage = currMap:GetBulletDamage() }
 end
 
 -- 聊天内容最大长度

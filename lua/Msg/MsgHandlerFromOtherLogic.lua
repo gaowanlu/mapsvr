@@ -2,6 +2,7 @@ local MsgHandler = require("MsgHandlerLogic")
 local MapSvr = require("MapSvr")
 local Log = require("Log")
 local Debug = require("DebugLogic")
+local VersionLogic = require("VersionLogic")
 
 ---@type table<number, function>
 MsgHandlerFromOther = {}
@@ -52,14 +53,22 @@ MsgHandlerFromOther[ProtoLua_ProtoCmd.PROTO_CMD_DBSVRGO_SELECT_DBUSERRECORD_LOGI
 
     if MapSvr.IsSafeStop() == true then
         ---@type ProtoLua_ProtoCSResLogin
-        local res = { ret = ProtoLua_ProtoErrCode.ERR_SERVICE_SAFESTOPED, sessionId = playerId }
+        local res = {
+            ret = ProtoLua_ProtoErrCode.ERR_SERVICE_SAFESTOPED,
+            sessionId = playerId,
+            serverVersion = VersionLogic.SERVER_VERSION
+        }
         MsgHandler:Send2Client(clientGID, workerIdx, ProtoLua_ProtoCmd.PROTO_CMD_CS_RES_LOGIN, res)
         return
     end
 
     -- 判断密码是否正确
     ---@type ProtoLua_ProtoCSResLogin
-    local protoCSResLogin = { ret = ProtoLua_ProtoErrCode.OK, sessionId = playerId }
+    local protoCSResLogin = {
+        ret = ProtoLua_ProtoErrCode.OK,
+        sessionId = playerId,
+        serverVersion = VersionLogic.SERVER_VERSION
+    }
 
     local PlayerMgr = require("PlayerMgrLogic")
 

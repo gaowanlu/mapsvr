@@ -4,13 +4,16 @@
 <head>
     <meta charset="utf-8" />
     <title>AVANT — MAPSVR·3D 服务器权威客户端</title>
-    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+    <meta name="viewport"
+        content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+    <link
+        href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap"
+        rel="stylesheet">
     <style>
         /* ============================================================
            AVANT MAPSVR·3D — 服务器权威客户端 (重新设计)
@@ -337,6 +340,7 @@
                 transform: translate(-50%, -50%) scale(1.9);
                 opacity: .35;
             }
+
             100% {
                 transform: translate(-50%, -50%) scale(1);
                 opacity: 1;
@@ -1094,6 +1098,7 @@
             <label class="field"><span>userId</span><input id="userId" value="1" /></label>
             <label class="field"><span>password</span><input id="password" value="1" type="password" /></label>
         </div>
+        <label class="field" style="margin-top:8px"><span>客户端版本</span><input id="clientVersion" value="1.0.0" /></label>
         <div class="actions">
             <button id="btnConnect" class="btn">连接</button>
             <button id="btnLogin" class="btn">登录</button>
@@ -1105,7 +1110,9 @@
 
     <!-- HUD 图层 -->
     <div id="hud">
-        <div id="crosshair"><div class="dot"></div></div>
+        <div id="crosshair">
+            <div class="dot"></div>
+        </div>
 
         <!-- 签名仪表: 服务器权威漂移监控 -->
         <div id="authority">
@@ -1123,13 +1130,17 @@
             <div class="ro"><span id="cpSelfId">我的ID: --</span></div>
             <button id="toggleOthers" class="instrument-toggle">其他玩家 (0) ▾</button>
             <div id="othersWrap">
-                <div id="cpOthers"><div class="cp-empty">暂无其他玩家</div></div>
+                <div id="cpOthers">
+                    <div class="cp-empty">暂无其他玩家</div>
+                </div>
             </div>
         </div>
 
         <!-- 生命条 -->
         <div id="hpwrap">
-            <div id="hpbar"><div id="hpfill"></div></div>
+            <div id="hpbar">
+                <div id="hpfill"></div>
+            </div>
             <div id="hptext">HP 100 / 100</div>
         </div>
 
@@ -1161,7 +1172,9 @@
 
     <!-- 移动端触控层 (仅触屏设备显示) -->
     <div id="touchctl">
-        <div id="joyBase"><div id="joyKnob"></div></div>
+        <div id="joyBase">
+            <div id="joyKnob"></div>
+        </div>
         <button id="btnFire">FIRE</button>
         <button id="btnJump">JUMP</button>
         <button id="btnCrouch">CROUCH</button>
@@ -1217,14 +1230,28 @@ enum ProtoCmd{
     PROTO_CMD_DBSVRGO_INSERT_DBUSERRECORD_RES = 3006; PROTO_CMD_DBSVRGO_SELECT_DBUSERRECORD_LOGIN_REQ = 3007;
     PROTO_CMD_DBSVRGO_SELECT_DBUSERRECORD_LOGIN_RES = 3008;
 }
+enum ProtoErrCode{
+    OK = 0;
+    ERR_UNKNOW = 1;
+    ERR_SERVICE_SAFESTOPED = 2;
+    ERR_TARGET_MAP_NOT_FOUND = 1001;
+    ERR_USERID_INPUT_INVALID = 1002;
+    ERR_PASSWORD_INPUT_INVALID = 1003;
+    ERR_USERID_OR_PASSWORD_NOTMATCH = 1004;
+    ERR_MAP_FULL = 1005;
+    ERR_CLIENT_VERSION_MISMATCH = 1006;
+}
 message ProtoPackage{ ProtoCmd cmd=1; bytes protocol=2; }
-message ProtoCSReqLogin{ string userId=1; string password=2; }
-message ProtoCSMap3DNotifyInitData{ string userId=1; int32 x=2; int32 y=3; int32 z=10; }
+message ProtoCSReqLogin{ string userId=1; string password=2; string version=3; }
+message ProtoCSResLogin{ int32 ret=1; string sessionId=2; string serverVersion=3; }
+message ProtoCSMap3DNotifyInitData{ string userId=1; int32 x=2; int32 y=3; uint64 serverTime=4; int32 xSize=6; int32 ySize=7; int32 zSize=8; int32 mapId=9; int32 z=10; }
 message ProtoCSReqMap3DInput{ int32 dirX=1; int32 dirY=2; int32 dirZ=3; uint32 seq=4; uint64 clientTime=5; }
-message ProtoMap3DPlayerPayload{ string userId=1; int32 x=2; int32 y=3; int32 z=4; uint32 lastSeq=8; }
-message ProtoCSMap3DNotifyStateData{ repeated ProtoMap3DPlayerPayload players=2; }
+message ProtoMap3DPlayerPayload{ string userId=1; int32 x=2; int32 y=3; int32 z=4; int32 vX=5; int32 vY=6; int32 vZ=7; uint32 lastSeq=8; uint64 lastClientTime=9; int32 hp=10; int32 maxHp=11; }
+message ProtoCSMap3DNotifyStateData{ uint64 serverTime=1; repeated ProtoMap3DPlayerPayload players=2; }
 message ProtoCSMap3DEnterReq{ uint32 mapId=1; }
 message ProtoCSMap3DEnterRes{ int32 ret=1; uint32 mapId=2; }
+message ProtoCSMap3DLeaveReq{ int32 nothing=1; }
+message ProtoCSMap3DLeaveRes{ int32 ret=1; }
 message ProtoCSReqCreateUser{ string userId=1; string password=2; }
 message ProtoCSResCreateUser{ int32 ret=1; string userId=2; string password=3; uint64 userRecordID=4; }
 message ProtoCSReqMap3DShoot{ string shooterId=1; int32 dirX=2; int32 dirY=3; int32 dirZ=4; int32 shootDist=5; uint64 clientTime=6; }
@@ -1247,11 +1274,17 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
         const root = protobuf.parse(protoText).root;
         const ProtoPackage = root.lookupType("avant.ProtoPackage");
         const Cmd = root.lookupEnum("avant.ProtoCmd").values;
+        // 错误码: 客户端版本不匹配 (与服务器 protocol/proto_err_code.proto 保持一致)
+        const ERR_CLIENT_VERSION_MISMATCH = 1006;
         const T_Login = root.lookupType("avant.ProtoCSReqLogin");
+        const T_LoginR = root.lookupType("avant.ProtoCSResLogin");
         const T_Init = root.lookupType("avant.ProtoCSMap3DNotifyInitData");
         const T_State = root.lookupType("avant.ProtoCSMap3DNotifyStateData");
         const T_Input = root.lookupType("avant.ProtoCSReqMap3DInput");
         const T_Enter = root.lookupType("avant.ProtoCSMap3DEnterReq");
+        const T_EnterR = root.lookupType("avant.ProtoCSMap3DEnterRes");
+        const T_Leave = root.lookupType("avant.ProtoCSMap3DLeaveReq");
+        const T_LeaveR = root.lookupType("avant.ProtoCSMap3DLeaveRes");
         const T_CreateU = root.lookupType("avant.ProtoCSReqCreateUser");
         const T_CreateR = root.lookupType("avant.ProtoCSResCreateUser");
         const T_Shoot = root.lookupType("avant.ProtoCSReqMap3DShoot");
@@ -1261,7 +1294,6 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
         const T_Hurt = root.lookupType("avant.ProtoCSMap3DNotifyPlayerHurt");
         const T_Ping = root.lookupType("avant.ProtoCSReqMap3DPing");
         const T_Pong = root.lookupType("avant.ProtoCSResMap3DPong");
-        const T_EnterR = root.lookupType("avant.ProtoCSMap3DEnterRes");
         const T_MapData = root.lookupType("avant.ProtoCSMap3DNotifyMapData");
         const T_WallHit = root.lookupType("avant.ProtoCSMap3DNotifyBulletWallHit");
         const T_Chat = root.lookupType("avant.ProtoCSReqMap3DChat");
@@ -1286,7 +1318,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
         let selfId = null;
         let lastSeq = 0;
         let kills = 0, deaths = 0;
-        let myHp = 100, myMaxHp = 100;
+        let myHp = 200, myMaxHp = 200;  // 服务器初始HP: 200/200
 
         // ---- 床系统 ----
         const beds = new Map();          // bedId -> {x, z, w, d, rotY, color, sleeper, mesh, group}
@@ -1429,7 +1461,17 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
 
         function handlePkg(msg) {
             switch (msg.cmd) {
-                case Cmd.PROTO_CMD_CS_RES_LOGIN: log("✓ 登录成功"); break;
+                case Cmd.PROTO_CMD_CS_RES_LOGIN: {
+                    const r = T_LoginR.decode(msg.protocol);
+                    if (r.ret === 0) {
+                        log("✓ 登录成功, sessionId=" + (r.sessionId || "—"));
+                    } else if (r.ret === ERR_CLIENT_VERSION_MISMATCH) {
+                        log("✗ 登录失败: 客户端版本不匹配, 服务器要求版本 " + (r.serverVersion || "?"));
+                    } else {
+                        log("✗ 登录失败: ret=" + r.ret);
+                    }
+                    break;
+                }
                 case Cmd.PROTO_CMD_CS_MAP3D_NOTIFY_INIT_DATA: {
                     const d = T_Init.decode(msg.protocol);
                     // 首次收到位置时检测坐标基准：服务器返回绝对坐标(约500000)则建立本地偏移。
@@ -1472,7 +1514,33 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
                         m.targetPos.set(lp.x, lp.y, lp.z);
                         // 服务器已做权威墙体碰撞, 同步坐标不会穿墙, 直接使用
                         m.updateTime = performance.now();
-                        if (pId === selfId) serverPos.set(lp.x, lp.y, lp.z);
+                        if (pId === selfId) {
+                            serverPos.set(lp.x, lp.y, lp.z);
+                            // 从状态同步更新HP (服务器每tick下发hp/maxHp)
+                            const oldHp = myHp;
+                            if (p.hp !== undefined && p.maxHp !== undefined) {
+                                myHp = p.hp;
+                                myMaxHp = p.maxHp;
+                                updateHpUI();
+                                // 检测HP变化 (用于击杀/死亡计数)
+                                if (oldHp > 0 && myHp === 0) {
+                                    deaths++;
+                                    document.getElementById("deaths").textContent = deaths;
+                                    killfeed("你已阵亡");
+                                }
+                            }
+                        } else {
+                            // 存储其他玩家的HP信息 (用于击杀计数)
+                            const oldHp = m.hp;
+                            m.hp = p.hp;
+                            m.maxHp = p.maxHp;
+                            // 检测击杀: 其他玩家HP从>0降到0 (被击杀)
+                            if (oldHp !== undefined && oldHp > 0 && m.hp === 0) {
+                                kills++;
+                                document.getElementById("kills").textContent = kills;
+                                killfeed(`你击杀了 ${pId}`);
+                            }
+                        }
                     });
                     players.forEach((m, id) => {
                         if (!seen.has(id) && id !== selfId) {
@@ -1484,10 +1552,14 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
                 }
                 case Cmd.PROTO_CMD_CS_MAP3D_ENTER_RES: {
                     const r = T_EnterR.decode(msg.protocol);
-                    telemMapEl.textContent = String(r.mapId);
-                    setConsole(false);
-                    document.getElementById("blocker").classList.remove("hidden");
-                    chatEl.classList.remove("hidden"); // 进入房间后显示聊天
+                    if (r.ret === 0) {
+                        telemMapEl.textContent = String(r.mapId);
+                        setConsole(false);
+                        document.getElementById("blocker").classList.remove("hidden");
+                        chatEl.classList.remove("hidden"); // 进入房间后显示聊天
+                    } else {
+                        log("✗ 进入地图失败: ret=" + r.ret + (r.ret === 1005 ? " (地图人数已满)" : ""));
+                    }
                     break;
                 }
                 case Cmd.PROTO_CMD_CS_MAP3D_NOTIFY_MAP_DATA: {
@@ -1540,7 +1612,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
                 case Cmd.PROTO_CMD_CS_MAP3D_NOTIFY_HIT_PLAYER: {
                     const h = T_Hit.decode(msg.protocol);
                     if (offsetReady) { h.targetX -= coordOffset.x; h.targetZ -= coordOffset.z; }
-                    killfeed(`你命中 ${h.targetId} → -${h.damage}HP`);
+                    killfeed(`你被击中 → -${h.damage}HP`);
                     createHitEffect(h.targetX, h.targetY, h.targetZ);
                     cleanupBullet(h.bulletId); // 服务器已判灭, 立即移除子弹球, 避免残留
                     break;
@@ -1552,7 +1624,13 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
                     if (targetIdStr === selfId) {
                         myHp = h.hp; myMaxHp = h.maxHp;
                         updateHpUI(); flashDamage();
-                        if (h.hp <= 0) { deaths++; document.getElementById("deaths").textContent = deaths; }
+                        if (h.hp <= 0) {
+                            deaths++;
+                            document.getElementById("deaths").textContent = deaths;
+                            killfeed("你已阵亡");
+                            // 服务器已重生玩家 (位置重置到出生点, HP回满)
+                            // 下一次状态同步将显示新位置
+                        }
                     }
                     const pm = players.get(targetIdStr);
                     if (pm) showDamageNumber(h.x, h.y + 3, h.z, h.damage);
@@ -1560,7 +1638,12 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
                 }
                 case Cmd.PROTO_CMD_CS_RES_MAP3D_SHOOT: {
                     const r = T_ShootR.decode(msg.protocol);
-                    if (r.damage > 0) { kills++; document.getElementById("kills").textContent = kills; }
+                    if (r.ret !== 0) {
+                        // 射击被拒绝 (开火冷却/子弹上限/睡觉中/无效距离)
+                        log("✗ 射击被拒绝: ret=" + r.ret);
+                    }
+                    // 注意: damage字段是子弹伤害(100), 不是击杀指示
+                    // 击杀需通过状态同步追踪目标HP变化来判断
                     break;
                 }
                 case Cmd.PROTO_CMD_CS_MAP3D_NOTIFY_CHAT: {
@@ -1611,9 +1694,11 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
             setConn("connecting");
             ws = new WebSocket(document.getElementById("wsUrl").value);
             ws.binaryType = "arraybuffer";
+
             ws.onopen = () => { log("✓ WS 已连接"); setConn("online"); };
-            ws.onclose = () => { log("✗ WS 断开"); setConn("offline"); };
-            ws.onerror = () => { log("✗ WS 错误"); setConn("error"); };
+            ws.onclose = (e) => { log("✗ WS 断开", e.code, e.reason, e.wasClean); setConn("offline"); };
+            ws.onerror = (e) => { log("✗ WS 错误", e.code, e.reason, e.wasClean); setConn("error"); };
+
             ws.onmessage = ev => {
                 try {
                     const msg = ProtoPackage.decode(new Uint8Array(ev.data));
@@ -1623,7 +1708,11 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
         };
         document.getElementById("btnLogin").onclick = () => {
             telemUserEl.textContent = document.getElementById("userId").value;
-            sendInner(T_Login, { userId: document.getElementById("userId").value, password: document.getElementById("password").value }, Cmd.PROTO_CMD_CS_REQ_LOGIN);
+            sendInner(T_Login, {
+                userId: document.getElementById("userId").value,
+                password: document.getElementById("password").value,
+                version: document.getElementById("clientVersion").value.trim()
+            }, Cmd.PROTO_CMD_CS_REQ_LOGIN);
         };
         document.getElementById("btnEnter").onclick = () => {
             sendInner(T_Enter, { mapId: 4 }, Cmd.PROTO_CMD_CS_MAP3D_ENTER_REQ);

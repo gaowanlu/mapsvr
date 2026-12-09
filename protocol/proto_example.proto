@@ -21,6 +21,8 @@ message ProtoCSReqLogin
 {
     string userId=1;
     string password=2;
+    // 客户端版本号: 必须与服务器版本完全一致才能登录
+    string version=3;
 }
 
 // PROTO_CMD_CS_RES_LOGIN 登录返回
@@ -28,6 +30,8 @@ message ProtoCSResLogin
 {
     int32 ret=1;
     string sessionId=2;
+    // 服务器版本号: 版本不匹配(ERR_CLIENT_VERSION_MISMATCH)时下发, 客户端据此提示升级
+    string serverVersion=3;
 }
 
 // PROTO_CMD_CS_MAP_NOTIFY_INIT_DATA 进入地图发送init数据
@@ -157,6 +161,9 @@ message ProtoMap3DPlayerPayload
     int32 vZ=7;
     uint32 lastSeq=8;
     uint64 lastClientTime=9;
+    // 当前HP/最大HP: 随状态同步周期下发, 客户端无需依赖受伤通知即可获知真实HP
+    int32 hp=10;
+    int32 maxHp=11;
 }
 message ProtoCSMap3DNotifyStateData
 {

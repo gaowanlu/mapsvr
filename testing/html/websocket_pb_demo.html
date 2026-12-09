@@ -115,6 +115,8 @@
                 <input id="selfUserId" value="1" />
                 <label style="margin-top:8px">password</label>
                 <input id="password" value="1" />
+                <label style="margin-top:8px">客户端版本</label>
+                <input id="clientVersion" value="1.0.0" />
                 <div style="display:flex;gap:8px;margin-top:8px">
                     <button id="btnConnect">连接</button>
                     <button id="btnDisconnect">断开</button>
@@ -265,6 +267,19 @@ enum ProtoCmd
     PROTO_CMD_DBSVRGO_SELECT_DBUSERRECORD_LOGIN_RES = 3008;
 }
 
+enum ProtoErrCode
+{
+    OK = 0;
+    ERR_UNKNOW = 1;
+    ERR_SERVICE_SAFESTOPED = 2;
+    ERR_TARGET_MAP_NOT_FOUND = 1001;
+    ERR_USERID_INPUT_INVALID = 1002;
+    ERR_PASSWORD_INPUT_INVALID = 1003;
+    ERR_USERID_OR_PASSWORD_NOTMATCH = 1004;
+    ERR_MAP_FULL = 1005;
+    ERR_CLIENT_VERSION_MISMATCH = 1006;
+}
+
 message ProtoPackage
 {
     ProtoCmd cmd = 1;
@@ -286,11 +301,13 @@ message ProtoCSReqLogin
 {
     string userId=1;
     string password=2;
+    string version=3;
 }
 message ProtoCSResLogin
 {
     int32 ret=1;
     string sessionId=2;
+    string serverVersion=3;
 }
 
 // PROTO_CMD_CS_MAP_NOTIFY_INIT_DATA
@@ -421,6 +438,10 @@ message ProtoCSResCreateUser
         const wsUrlInput = document.getElementById('wsUrl');
         const selfUserIdInput = document.getElementById('selfUserId');
         const passwordInput = document.getElementById('password');
+        const clientVersionInput = document.getElementById('clientVersion');
+
+        // 错误码: 客户端版本不匹配 (与服务器 protocol/proto_err_code.proto 保持一致)
+        const ERR_CLIENT_VERSION_MISMATCH = 1006;
 
         const btnConnect = document.getElementById('btnConnect');
         const btnDisconnect = document.getElementById('btnDisconnect');
@@ -598,6 +619,9 @@ message ProtoCSResCreateUser
                         const resLogin = T_ProtoCSResLogin.decode(innerBytes);
                         const loginObj = T_ProtoCSResLogin.toObject(resLogin, { longs: String });
                         log('PROTO_CMD_CS_RES_LOGIN', loginObj);
+                        if (resLogin.ret === ERR_CLIENT_VERSION_MISMATCH) {
+                            log(`✗ 登录失败: 客户端版本不匹配, 服务器要求版本 ${resLogin.serverVersion || '?'}`);
+                        }
                     } catch (e) { log('decode login err', e.message); }
                     break;
 
@@ -800,11 +824,12 @@ message ProtoCSResCreateUser
         btnLogin.addEventListener('click', () => {
             const uid = selfUserIdInput.value.trim();
             const pw = passwordInput.value;
-            console.log("登录", { uid, pw });
+            const ver = clientVersionInput.value.trim();
+            console.log("登录", { uid, pw, ver });
             if (!uid) return alert('请填写 userId');
             // 构造 ProtoCSReqLogin，并包装成 ProtoPackage，发送
-            sendInnerProto(T_ProtoCSReqLogin, { userId: uid, password: pw }, ProtoCmdEnum.PROTO_CMD_CS_REQ_LOGIN);
-            log('发送登录', { userId: uid, password: pw });
+            sendInnerProto(T_ProtoCSReqLogin, { userId: uid, password: pw, version: ver }, ProtoCmdEnum.PROTO_CMD_CS_REQ_LOGIN);
+            log('发送登录', { userId: uid, password: pw, version: ver });
         });
 
         // 注册

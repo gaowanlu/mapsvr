@@ -3,6 +3,7 @@ local PlayerMgr = require("PlayerMgrLogic")
 local MsgHandler = require("MsgHandlerLogic")
 local MapSvr = require("MapSvr")
 local Validator = require("ValidatorLogic")
+local VersionLogic = require("VersionLogic")
 
 ---@type table<number, function>
 MsgHandlerFromClient = {}
@@ -111,9 +112,25 @@ MsgHandlerFromClient[ProtoLua_ProtoCmd.PROTO_CMD_CS_REQ_LOGIN] = function (playe
     end
 
     ---@type ProtoLua_ProtoCSResLogin
-    local res = { ret = ProtoLua_ProtoErrCode.ERR_SERVICE_SAFESTOPED, sessionId = playerId }
+    local res = {
+        ret = ProtoLua_ProtoErrCode.ERR_SERVICE_SAFESTOPED,
+        sessionId = playerId,
+        serverVersion = VersionLogic.SERVER_VERSION
+    }
 
     if MapSvr.IsSafeStop() == true then
+        MsgHandler:Send2Client(clientGID, workerIdx, ProtoLua_ProtoCmd.PROTO_CMD_CS_RES_LOGIN, res)
+        return
+    end
+
+    -- 版本号校验: 客户端版本与服务器不一致时拒绝登录, 并下发服务器要求的版本号
+    if not VersionLogic.IsVersionMatch(message.version) then
+        Log:Error(
+            "Version mismatch for userId[%s]: client[%s] server[%s]", message.userId, tostring(message.version),
+            VersionLogic.SERVER_VERSION
+        )
+        res.ret = ProtoLua_ProtoErrCode.ERR_CLIENT_VERSION_MISMATCH
+        res.serverVersion = VersionLogic.SERVER_VERSION
         MsgHandler:Send2Client(clientGID, workerIdx, ProtoLua_ProtoCmd.PROTO_CMD_CS_RES_LOGIN, res)
         return
     end
@@ -291,10 +308,14 @@ MsgHandlerFromClient[ProtoLua_ProtoCmd.PROTO_CMD_CS_REQ_MAP3D_SHOOT] = function 
         return
     end
 
-    player:GetComponents().map3d:MapShootReq(message)
+    local shootResult = player:GetComponents().map3d:MapShootReq(message)
+    -- 防御: MapShootReq 约定始终返回 {ret, damage} 表
+    if shootResult == nil then
+        shootResult = { ret = ProtoLua_ProtoErrCode.ERR_UNKNOW, damage = 0 }
+    end
 
     ---@type ProtoLua_ProtoCSResMap3DShoot
-    local res = { ret = 0, damage = 100 }
+    local res = { ret = shootResult.ret, damage = shootResult.damage }
 
     MsgHandler:Send2Client(clientGID, workerIdx, ProtoLua_ProtoCmd.PROTO_CMD_CS_RES_MAP3D_SHOOT, res)
 end

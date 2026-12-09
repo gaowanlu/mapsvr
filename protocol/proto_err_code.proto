@@ -21,4 +21,8 @@ enum ProtoErrCode
     ERR_PASSWORD_INPUT_INVALID = 1003;
     // UserID或PassWord不正确
     ERR_USERID_OR_PASSWORD_NOTMATCH = 1004;
+    // 目标地图人数已满
+    ERR_MAP_FULL = 1005;
+    // 客户端版本不匹配
+    ERR_CLIENT_VERSION_MISMATCH = 1006;
 };

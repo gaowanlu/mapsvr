@@ -35,6 +35,10 @@ const UDP_PORT = 20027;
 const RPCIP = "127.0.0.1";
 const RPCPORT = 20026;
 const APPID = "0.0.0.369";
+// 客户端版本号: 必须与服务器版本(lua/Utils/VersionLogicData.lua 的 SERVER_VERSION)完全一致才能登录
+const CLIENT_VERSION = "1.0.0";
+// 错误码: 客户端版本不匹配 (protocol/proto_err_code.proto 的 ERR_CLIENT_VERSION_MISMATCH)
+const ERR_CLIENT_VERSION_MISMATCH = 1006;
 
 const IS_WEBSOCKET = false;
 
@@ -111,6 +115,7 @@ function createCSReqLoginPackage(): Buffer {
     const csReqLogin: ProtoCSReqLogin = {
         userId: "2",
         password: "bob456",
+        version: CLIENT_VERSION,
     };
 
     const reqPackage: ProtoPackage = {
@@ -353,6 +358,10 @@ function startTCPClient() {
                         if (resLogin.ret === 0) {
                             isLoggedIn = true;
                             console.log("[TCP] Login successful!");
+                        } else if (resLogin.ret === ERR_CLIENT_VERSION_MISMATCH) {
+                            console.log(
+                                `[TCP] Login failed: 客户端版本不匹配, 服务器要求版本 ${resLogin.serverVersion || "?"}`
+                            );
                         } else {
                             console.log(`[TCP] Login failed with ret: ${resLogin.ret}`);
                         }
@@ -493,6 +502,11 @@ function startWebSocketClient() {
                         const resLogin = ProtoCSResLogin.decode(recvPkg.protocol);
                         console.log(`PROTO_CMD_CS_RES_LOGIN ret ${resLogin.ret} sessionId ${resLogin.sessionId}`);
 
+                        if (resLogin.ret === ERR_CLIENT_VERSION_MISMATCH) {
+                            console.log(
+                                `Login failed: 客户端版本不匹配, 服务器要求版本 ${resLogin.serverVersion || "?"}`
+                            );
+                        }
                     } else if (recvPkg.cmd === ProtoCmd.PROTO_CMD_CS_RES_EXAMPLE) {
                         // 处理示例响应
 
