@@ -191,7 +191,7 @@ function PlayerCmptMap3D:MapChatReq(message)
         return
     end
 
-    local text = message.message
+    local text = message.msg
     if text == nil or text == "" or text:match("^%s+$") ~= nil then
         return
     end

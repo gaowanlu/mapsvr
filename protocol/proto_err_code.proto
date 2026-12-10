@@ -25,4 +25,4 @@ enum ProtoErrCode
     ERR_MAP_FULL = 1005;
     // 客户端版本不匹配
     ERR_CLIENT_VERSION_MISMATCH = 1006;
-};
+}

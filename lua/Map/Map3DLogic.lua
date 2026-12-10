@@ -752,7 +752,7 @@ function Map3D:SendChat(senderId, message)
     local PlayerMgr = require("PlayerMgrLogic")
 
     ---@type ProtoLua_ProtoCSMap3DNotifyChat
-    local chatPayload = { senderId = senderId, message = message }
+    local chatPayload = { senderId = senderId, msg = message }
 
     for userId in pairs(self.players) do
         local player = PlayerMgr.GetPlayerByUserId(userId)

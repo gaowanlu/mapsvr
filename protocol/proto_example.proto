@@ -356,7 +356,7 @@ message ProtoCSMap3DNotifyBulletWallHit
 // PROTO_CMD_CS_REQ_MAP3D_CHAT
 message ProtoCSReqMap3DChat
 {
-  string message=1;  // 聊天内容(发送者由会话playerId确定, 不信任客户端)
+  string msg=1;  // 聊天内容(发送者由会话playerId确定, 不信任客户端)
 }
 
 // Map3D房间文字聊天广播
@@ -364,5 +364,5 @@ message ProtoCSReqMap3DChat
 message ProtoCSMap3DNotifyChat
 {
   string senderId=1;
-  string message=2;
+  string msg=2;
 }

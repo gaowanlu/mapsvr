@@ -1267,8 +1267,8 @@ message ProtoCSMap3DNotifyMapData{ uint32 mapId=1; string name=2; int32 groundY=
 message ProtoCSReqMap3DSleep{ string bedId=1; bool sleep=2; }
 message ProtoCSMap3DNotifySleep{ string bedId=1; string userId=2; bool sleeping=3; int32 x=4; int32 y=5; int32 z=6; }
 message ProtoCSMap3DNotifyBulletWallHit{ string bulletId=1; string shooterId=2; int32 x=3; int32 y=4; int32 z=5; }
-message ProtoCSReqMap3DChat{ string message=1; }
-message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
+message ProtoCSReqMap3DChat{ string msg=1; }
+message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
 `;
 
         const root = protobuf.parse(protoText).root;
@@ -1648,7 +1648,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
                 }
                 case Cmd.PROTO_CMD_CS_MAP3D_NOTIFY_CHAT: {
                     const c = T_ChatN.decode(msg.protocol);
-                    addChatLine(String(c.senderId), String(c.message));
+                    addChatLine(String(c.senderId), String(c.msg));
                     break;
                 }
                 case Cmd.PROTO_CMD_CS_MAP3D_NOTIFY_SLEEP: {
@@ -1771,7 +1771,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string message=2; }
         function sendChat() {
             const text = chatInputEl.value.trim();
             if (!text) return;
-            sendInner(T_Chat, { message: text.slice(0, CHAT_MAX_LEN) }, Cmd.PROTO_CMD_CS_REQ_MAP3D_CHAT);
+            sendInner(T_Chat, { msg: text.slice(0, CHAT_MAX_LEN) }, Cmd.PROTO_CMD_CS_REQ_MAP3D_CHAT);
             chatInputEl.value = "";
             chatInputEl.focus();
         }
