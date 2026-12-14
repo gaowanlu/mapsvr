@@ -99,8 +99,11 @@ function MapSvr.OnReload()
     table.insert(reloadList, "ConfigTableMgrLogic")
     table.insert(reloadList, "TimeMgrLogic")
     table.insert(reloadList, "CoroutineMgrLogic")
+    table.insert(reloadList, "Map3DMapConfig")
+    table.insert(reloadList, "Map3DOctreeLogic")
+    table.insert(reloadList, "Map3DBulletLogic")
     table.insert(reloadList, "Map3DLogic")
-    table.insert(reloadList, "Map3DLogicBed")
+    table.insert(reloadList, "Map3DBedLogic")
     table.insert(reloadList, "Map3DMgrLogic")
 
     for i, name in ipairs(reloadList) do

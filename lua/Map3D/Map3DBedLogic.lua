@@ -15,19 +15,19 @@
 
 local Log = require("Log")
 
-local Map3DLogicBed = {}
+local Map3DBed = {}
 
 -- 上下床交互半径 (XZ 平面, 本地坐标单位): 玩家须站在这个范围内才能上床
-Map3DLogicBed.INTERACT_RADIUS = 3.5
+Map3DBed.INTERACT_RADIUS = 3.5
 -- 床面高度 (相对地面, 与客户端渲染的床面一致)
-Map3DLogicBed.BED_SURFACE_Y = 0.5
+Map3DBed.BED_SURFACE_Y = 0.5
 -- 下发坐标缩放 (与 Map3DLogic.MAP_DATA_SCALE 保持一致)
 local MAP_DATA_SCALE = 1000
 
 --- 地图初始化时创建床 (从地图配置, 本地坐标)
 --- 同时建立 本地坐标→绝对坐标 的换算 (与 collideBoxes 同基准)
 ---@param map Map3D
-function Map3DLogicBed.InitBeds(map)
+function Map3DBed.InitBeds(map)
     local size = map:GetSize()
     local centerX = math.floor(size.x / 2)
     local centerZ = math.floor(size.z / 2)
@@ -53,7 +53,7 @@ function Map3DLogicBed.InitBeds(map)
                 -- 绝对坐标 (用于睡觉时玩家定位)
                 absX = cfg.x + centerX,
                 absZ = cfg.z + centerZ,
-                absY = groundY + Map3DLogicBed.BED_SURFACE_Y,
+                absY = groundY + Map3DBed.BED_SURFACE_Y,
                 -- 占用: 睡觉玩家的userId, nil=空床
                 sleeper = nil
             }
@@ -68,7 +68,7 @@ end
 ---@param map   Map3D
 ---@param bedId string
 ---@return Map3DBedType | nil
-function Map3DLogicBed.GetBed(map, bedId)
+function Map3DBed.GetBed(map, bedId)
     return map.beds[bedId]
 end
 
@@ -77,13 +77,13 @@ end
 ---@param userId    string  请求者userId (取自会话, 不信任客户端)
 ---@param bedId     string  目标床ID
 ---@param wantSleep boolean true=上床睡觉 false=下床起床
-function Map3DLogicBed.PlayerSleepReq(map, userId, bedId, wantSleep)
+function Map3DBed.PlayerSleepReq(map, userId, bedId, wantSleep)
     local player = map:GetMapPlayerByUserId(userId)
     if player == nil then
         return
     end
 
-    local bed = Map3DLogicBed.GetBed(map, bedId)
+    local bed = Map3DBed.GetBed(map, bedId)
     if bed == nil then
         Log:Error(
             "Map3D[%d] PlayerSleepReq unknown bed[%s] userId[%s]", map:GetMapId(), tostring(bedId), tostring(userId)
@@ -94,7 +94,7 @@ function Map3DLogicBed.PlayerSleepReq(map, userId, bedId, wantSleep)
     if wantSleep then
         -- 已经在别的床上睡 → 先下床再上 (不允许同时占两床)
         if player.sleepBedId ~= nil then
-            Map3DLogicBed.WakePlayer(map, userId)
+            Map3DBed.WakePlayer(map, userId)
         end
         -- 床已被别人占用 → 拒绝 (一床一人)
         if bed.sleeper ~= nil then
@@ -103,15 +103,15 @@ function Map3DLogicBed.PlayerSleepReq(map, userId, bedId, wantSleep)
         -- 距离校验: 玩家须站在床附近
         local dx = player.pos.x - bed.absX
         local dz = player.pos.z - bed.absZ
-        local r = Map3DLogicBed.INTERACT_RADIUS
+        local r = Map3DBed.INTERACT_RADIUS
         if dx * dx + dz * dz > r * r then
             return
         end
-        Map3DLogicBed.SleepPlayer(map, userId, bed)
+        Map3DBed.SleepPlayer(map, userId, bed)
     else
         -- 下床: 只有床上的人自己可以下
         if bed.sleeper == userId then
-            Map3DLogicBed.WakePlayer(map, userId)
+            Map3DBed.WakePlayer(map, userId)
         end
     end
 end
@@ -120,7 +120,7 @@ end
 ---@param map    Map3D
 ---@param userId string
 ---@param bed    Map3DBedType
-function Map3DLogicBed.SleepPlayer(map, userId, bed)
+function Map3DBed.SleepPlayer(map, userId, bed)
     local player = map:GetMapPlayerByUserId(userId)
     if player == nil then
         return
@@ -145,25 +145,25 @@ function Map3DLogicBed.SleepPlayer(map, userId, bed)
     -- 位置变了, 重插八叉树 (保证状态广播/子弹查询仍能查到该玩家)
     map:UpdatePlayerOctree(player)
 
-    Map3DLogicBed.NotifySleep(map, bed.bedId, userId, true, player.pos)
+    Map3DBed.NotifySleep(map, bed.bedId, userId, true, player.pos)
 end
 
 --- 下床起床: 解冻玩家 (留在床原位), 广播
 ---@param map    Map3D
 ---@param userId string
-function Map3DLogicBed.WakePlayer(map, userId)
+function Map3DBed.WakePlayer(map, userId)
     local player = map:GetMapPlayerByUserId(userId)
     if player == nil or player.sleepBedId == nil then
         return
     end
 
-    local bed = Map3DLogicBed.GetBed(map, player.sleepBedId)
+    local bed = Map3DBed.GetBed(map, player.sleepBedId)
     player.sleepBedId = nil
     if bed ~= nil and bed.sleeper == userId then
         bed.sleeper = nil
     end
 
-    Map3DLogicBed.NotifySleep(map, bed and bed.bedId or "", userId, false, player.pos)
+    Map3DBed.NotifySleep(map, bed and bed.bedId or "", userId, false, player.pos)
 end
 
 --- 广播上下床状态给当前地图内所有玩家 (含本人)
@@ -172,7 +172,7 @@ end
 ---@param userId   string
 ---@param sleeping boolean
 ---@param pos      Vec3f   玩家当前位置(绝对坐标)
-function Map3DLogicBed.NotifySleep(map, bedId, userId, sleeping, pos)
+function Map3DBed.NotifySleep(map, bedId, userId, sleeping, pos)
     local MsgHandler = require("MsgHandlerLogic")
     local PlayerMgr = require("PlayerMgrLogic")
 
@@ -200,7 +200,7 @@ end
 --- 构造床数据下发 (地图本地坐标×1000 整数, 与墙体盒同基准, 进入地图时随 MAP_DATA 发送)
 ---@param map Map3D
 ---@return table<integer, ProtoLua_ProtoMap3DBedData>
-function Map3DLogicBed.GetBedsPayload(map)
+function Map3DBed.GetBedsPayload(map)
     ---@type table<integer, ProtoLua_ProtoMap3DBedData>
     local bedsPayload = {}
     for _, bed in pairs(map.beds) do
@@ -208,7 +208,7 @@ function Map3DLogicBed.GetBedsPayload(map)
             bedId = bed.bedId,
             x = math.floor(bed.x * MAP_DATA_SCALE + 0.5),
             -- 床面高度(相对地面)
-            y = math.floor((Map3DLogicBed.BED_SURFACE_Y) * MAP_DATA_SCALE + 0.5),
+            y = math.floor((Map3DBed.BED_SURFACE_Y) * MAP_DATA_SCALE + 0.5),
             z = math.floor(bed.z * MAP_DATA_SCALE + 0.5),
             w = math.floor(bed.w * MAP_DATA_SCALE + 0.5),
             -- 床体总高 (床面+床垫)
@@ -221,4 +221,4 @@ function Map3DLogicBed.GetBedsPayload(map)
     return bedsPayload
 end
 
-return Map3DLogicBed
+return Map3DBed

@@ -1853,7 +1853,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
 
         /* ============================================================
            地图: 由服务器下发配置构建 (PROTO_CMD_CS_MAP3D_NOTIFY_MAP_DATA)
-           墙体/建筑唯一数据源是服务器 Lua 配置 (lua/Map/Map3DMapConfig.lua),
+           墙体/建筑唯一数据源是服务器 Lua 配置 (lua/Map3D/Map3DMapConfig.lua),
            权威碰撞(人物/子弹 vs 墙体)在服务器执行;
            客户端用同一份盒数据渲染地图, 并做本地移动预测
            ============================================================ */

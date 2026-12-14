@@ -3,7 +3,8 @@ local Map3D = require("Map3DData")
 local Log = require("Log")
 local TimeMgr = require("TimeMgrLogic")
 local Map3DOctree = require("Map3DOctreeLogic")
-local Map3DLogicBed = require("Map3DLogicBed")
+local Map3DBed = require("Map3DBedLogic")
+local Map3DBullet = require("Map3DBulletLogic")
 local Map3DMapConfig = require("Map3DMapConfig")
 local NumericBigInt = require("NumericBigIntLogic")
 local AlgorithmRandom = require("AlgorithmRandomLogic")
@@ -14,10 +15,6 @@ local MAP_DATA_SCALE = 1000
 -- 下发给客户端的速度缩放: 本地速度(px/s)×1000 转为整数
 -- (直接 math.floor 原始速度会把 +0.4→0 / -0.4→-1, 正负量化不对称; 放大后误差 ≤0.001 px/s)
 local VEL_DATA_SCALE = 1000
-
--- 玩家命中中心高度偏移: 身体中点相对脚底 pos.y 的高度,
--- 命中判定与八叉树查询扩展必须共用同一常量, 防止两处漂移导致漏判
-local PLAYER_HIT_CENTER_OFFSET = 1.0
 
 -- 构造新的3DMap对象
 ---@param mapId integer 地图ID
@@ -91,7 +88,7 @@ function Map3D.new(mapId)
     end
 
     -- 创建地图内的床 (服务器权威占用, 可上床睡觉)
-    Map3DLogicBed.InitBeds(self)
+    Map3DBed.InitBeds(self)
 
     return self
 end
@@ -117,12 +114,6 @@ function Map3D:GetInputRateLimitMS()
     return 20
 end
 
--- 获取单地图存活子弹上限: 达到后拒绝新射击 (兜底, 防止 tick 成本随子弹数无界增长)
----@return integer
-function Map3D:GetMaxBulletsPerMap()
-    return 200
-end
-
 -- 获取单地图玩家数上限: 达到后拒绝新玩家进入
 -- (分离碰撞与状态广播均为 O(n²), 限制人数防止单地图资源耗尽)
 ---@return integer
@@ -130,32 +121,10 @@ function Map3D:GetMaxPlayersPerMap()
     return 32
 end
 
--- 获取子弹碰撞半径
----@param _bulletType string | nil
----@return number
-function Map3D:GetBulletCollisionRadius(_bulletType)
-    return 0.5
-end
-
--- 获取子弹的存活时间（单位：ms）
----@return integer
-function Map3D:GetBulletLifeTime()
-    return 1000
-end
-
--- 获取子弹速度Ratio: 子弹速度 = speedRatio/1000 单位/ms (即 speedRatio 单位/秒)
--- 定为 1000 (子弹 1000 单位/秒, 约为玩家 7 单位/秒的 143 倍):
--- 每个 tick 位移 = 1000/1000*50 = 50 单位, 最大射程 200 单位需 4 个 tick,
--- 保证子弹存活多 tick, 使 UpdateBullets 的逐 tick 位置广播真正生效 (而非一个 tick 飞完全程)
----@return integer
-function Map3D:GetBulletSpeedRatio()
-    return 1000
-end
-
--- 获取子弹伤害
+-- 获取子弹伤害 (详见 Map3DBulletLogic.lua)
 ---@return integer
 function Map3D:GetBulletDamage()
-    return 100
+    return Map3DBullet.GetBulletDamage()
 end
 
 ---@return Map3DDbDataType
@@ -212,7 +181,7 @@ function Map3D:GetMapDataPayload()
         -- 地图中心绝对坐标: 玩家可能出生在环状偏移点上, 客户端需要用地图中心校准本地原点
         centerX = math.floor(size.x / 2),
         centerZ = math.floor(size.z / 2),
-        beds = Map3DLogicBed.GetBedsPayload(self)
+        beds = Map3DBed.GetBedsPayload(self)
     }
 end
 
@@ -382,7 +351,7 @@ function Map3D:PlayerExitMap(userId)
     if targetPlayer ~= nil then
         -- 若玩家正在睡觉, 先释放床 (清空 bed.sleeper / player.sleepBedId 并广播), 防止床被永久占用
         if targetPlayer.sleepBedId ~= nil then
-            Map3DLogicBed.WakePlayer(self, userId)
+            Map3DBed.WakePlayer(self, userId)
         end
         if targetPlayer.map3DOctree ~= nil then
             Map3DOctree.RemoveItemFromList(targetPlayer.map3DOctree, targetPlayer.userId)
@@ -616,7 +585,7 @@ function Map3D:UpdatePlayerSeparation()
     end
 end
 
--- 玩家射击
+-- 玩家射击 (详见 Map3DBulletLogic.lua)
 ---@param shooterId string 发射子弹的玩家的userId
 ---@param dirX      number 子弹方向向量X分量
 ---@param dirY      number 子弹方向向量Y分量
@@ -624,114 +593,7 @@ end
 ---@param shootDist number 射击距离
 ---@return string | nil 返回子弹ID (被限频/超上限拒绝时返回nil)
 function Map3D:PlayerShoot(shooterId, dirX, dirY, dirZ, shootDist)
-    local shooter = self:GetMapPlayerByUserId(shooterId)
-    if shooter == nil then return nil end
-
-    -- 睡觉中的玩家被服务器冻结, 不能射击
-    if shooter.sleepBedId ~= nil then
-        return nil
-    end
-
-    -- 开火限频: 同一玩家两次射击至少间隔 GetFireCooldownMS() ms,
-    -- 防止恶意客户端按网络速率刷射击消息打满单线程 Other VM (与聊天限频同一模式)
-    local now = TimeMgr.GetMS()
-    if shooter.lastShootMS ~= nil and now - shooter.lastShootMS < self:GetFireCooldownMS() then
-        return nil
-    end
-
-    if shootDist <= 0 or shootDist > self:GetMaxShootDist() then
-        return nil
-    end
-
-    local len = math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ)
-
-    if len < 0.0001 then
-        return nil
-    end
-    dirX = dirX / len
-    dirY = dirY / len
-    dirZ = dirZ / len
-
-    -- 子弹上限: 地图存活子弹数达到 GetMaxBulletsPerMap() 时拒绝新射击
-    if self.bulletCount >= self:GetMaxBulletsPerMap() then
-        return nil
-    end
-
-    self.nextBulletIdSeq = self.nextBulletIdSeq + 1
-    local bulletId = tostring(self.nextBulletIdSeq)
-
-    -- 起点加上眼睛高度
-    local muzzleOffset = shooter.bodyRadius
-    local startPosX = shooter.pos.x + dirX * muzzleOffset
-    local startPosY = shooter.pos.y + 2.0 + dirY * muzzleOffset
-    local startPosZ = shooter.pos.z + dirZ * muzzleOffset
-
-    local bulletSpeedPerMs = self:GetBulletSpeedRatio() / 1000
-    local distLifeTime = math.floor(shootDist / bulletSpeedPerMs)
-    -- lifeTime 仅用于下发给客户端的显示时长(>=1 个 tick), 服务器实际射程由 remainingDist 决定
-    local lifeTime = math.min(self:GetBulletLifeTime(), distLifeTime)
-    lifeTime = math.max(self:GetMapDbData().DT_MS, lifeTime)
-
-    ---@type Map3DBulletType
-    local newBullet = {
-        bulletId = bulletId,
-        shooterId = shooterId,
-        pos = { x = startPosX, y = startPosY, z = startPosZ },
-        prevPos = { x = startPosX, y = startPosY, z = startPosZ },
-        dir = { x = dirX, y = dirY, z = dirZ },
-        lifeTime = lifeTime,
-        spawnTime = now,
-        speedRatio = self:GetBulletSpeedRatio(),
-        collisionRadius = self:GetBulletCollisionRadius(),
-        isExpired = false,
-        -- 剩余射程: 距离模型的权威射程, 保证子弹总位移 == shootDist (而非按 tick 数硬凑)
-        remainingDist = shootDist
-    }
-
-    self.bullets[bulletId] = newBullet
-    self.bulletCount = self.bulletCount + 1
-    shooter.lastShootMS = now
-
-    -- 广播给周围玩家
-    local MsgHandler = require("MsgHandlerLogic")
-    local PlayerMgr = require("PlayerMgrLogic")
-    local range = {
-        x = newBullet.pos.x - 10000,
-        y = newBullet.pos.y - 10000,
-        z = newBullet.pos.z - 10000,
-        w = 20000,
-        h = 20000,
-        d = 20000
-    }
-    local list = {}
-    local seen = {}
-    Map3DOctree.OcQuery(self.map3DOctree, range, list, seen)
-
-    ---@type ProtoLua_ProtoCSMap3DNotifyBullet
-    local bulletPayload = {
-        bulletId = bulletId,
-        shooterId = shooterId,
-        x = math.floor(newBullet.pos.x + 0.5),
-        y = math.floor(newBullet.pos.y + 0.5),
-        z = math.floor(newBullet.pos.z + 0.5),
-        dirX = math.floor(newBullet.dir.x * 10000 + 0.5),
-        dirY = math.floor(newBullet.dir.y * 10000 + 0.5),
-        dirZ = math.floor(newBullet.dir.z * 10000 + 0.5),
-        lifeTime = tostring(newBullet.lifeTime),
-        spawnTime = tostring(now)
-    }
-
-    for _, pl in pairs(list) do
-        local player = PlayerMgr.GetPlayerByUserId(pl.userId)
-        if player ~= nil then
-            MsgHandler:Send2Client(
-                player:GetClientGID(), player:GetWorkerIdx(), ProtoLua_ProtoCmd.PROTO_CMD_CS_MAP3D_NOTIFY_BULLET,
-                bulletPayload
-            )
-        end
-    end
-
-    return bulletId
+    return Map3DBullet.PlayerShoot(self, shooterId, dirX, dirY, dirZ, shootDist)
 end
 
 -- 房间文字聊天: 广播给当前地图(房间)内的所有玩家
@@ -766,403 +628,17 @@ function Map3D:SendChat(senderId, message)
 end
 
 -- 上下床请求 (服务器权威: 校验占用/距离, 冻结睡觉玩家)
---- 详见 Map3DLogicBed.lua
+--- 详见 Map3DBedLogic.lua
 ---@param userId    string  请求者userId (取自会话, 不信任客户端)
 ---@param bedId     string  目标床ID
 ---@param wantSleep boolean true=上床睡觉 false=下床起床
 function Map3D:PlayerSleepReq(userId, bedId, wantSleep)
-    Map3DLogicBed.PlayerSleepReq(self, userId, bedId, wantSleep)
+    Map3DBed.PlayerSleepReq(self, userId, bedId, wantSleep)
 end
 
--- 更新子弹
+-- 更新子弹 (详见 Map3DBulletLogic.lua)
 function Map3D:UpdateBullets()
-    local timeMS = TimeMgr.GetMS()
-    local MsgHandler = require("MsgHandlerLogic")
-    local PlayerMgr = require("PlayerMgrLogic")
-    local toRemove = {}
-
-    for bulletId, bullet in pairs(self.bullets) do
-        if bullet.isExpired then
-            toRemove[#toRemove + 1] = bulletId
-            goto continue
-        end
-
-        -- 安全上限检查: 正常销毁由剩余射程耗尽触发,
-        -- 这里只用子弹最大生命(GetBulletLifeTime)兜底, 防止异常子弹无限存活
-        -- (不能用 bullet.lifeTime 判断: 它现在仅表示下发给客户端的显示时长)
-        if timeMS - bullet.spawnTime > self:GetBulletLifeTime() then
-            bullet.isExpired = true
-            toRemove[#toRemove + 1] = bulletId
-            goto continue
-        end
-
-        -- 距离模型: 本 tick 位移不超过剩余射程, 保证子弹总位移 == shootDist
-        local speed = bullet.speedRatio / 1000 * self:GetMapDbData().DT_MS
-        local step = math.min(speed, bullet.remainingDist)
-        bullet.prevPos.x = bullet.pos.x
-        bullet.prevPos.y = bullet.pos.y
-        bullet.prevPos.z = bullet.pos.z
-        bullet.pos.x = bullet.pos.x + bullet.dir.x * step
-        bullet.pos.y = bullet.pos.y + bullet.dir.y * step
-        bullet.pos.z = bullet.pos.z + bullet.dir.z * step
-        bullet.remainingDist = bullet.remainingDist - step
-
-        -- 1. Find the earliest collision (wall / env / player)
-        ---@type number
-        local minT = 2
-        local hitType = nil -- "wall" / "env" / "player"
-        local hitData = {}
-
-        -- Check walls
-        local wallT = self:CheckBulletWallCCD(bullet)
-        if wallT ~= nil and wallT < minT then
-            minT = wallT
-            hitType = "wall"
-        end
-
-        -- Check environment: ground plane + map boundary
-        local envT = self:CheckBulletEnvCCD(bullet)
-        if envT ~= nil and envT < minT then
-            minT = envT
-            hitType = "env"
-        end
-
-        -- Check players (八叉树范围查询, 把 O(子弹×全图玩家) 降为 O(子弹×附近玩家)):
-        -- 命中中心 C = player.pos + (0, PLAYER_HIT_CENTER_OFFSET, 0), 若线段在 Q* 处命中 C,
-        -- 则 |Q*-player.pos| ≤ collisionRadius + bodyRadius + PLAYER_HIT_CENTER_OFFSET,
-        -- 故把子弹线段AABB按 R = collisionRadius + maxBodyRadius + PLAYER_HIT_CENTER_OFFSET 扩展后,
-        -- 所有可能命中的玩家 pos 必落在其中 (maxBodyRadius ≥ 任一玩家的 bodyRadius)
-        local expand = bullet.collisionRadius + self.maxBodyRadius + PLAYER_HIT_CENTER_OFFSET
-        local rangeMinX = math.min(bullet.prevPos.x, bullet.pos.x) - expand
-        local rangeMinY = math.min(bullet.prevPos.y, bullet.pos.y) - expand
-        local rangeMinZ = math.min(bullet.prevPos.z, bullet.pos.z) - expand
-        local rangeMaxX = math.max(bullet.prevPos.x, bullet.pos.x) + expand
-        local rangeMaxY = math.max(bullet.prevPos.y, bullet.pos.y) + expand
-        local rangeMaxZ = math.max(bullet.prevPos.z, bullet.pos.z) + expand
-        local candidates = {}
-        local seen = {}
-        Map3DOctree.OcQuery(self.map3DOctree, {
-            x = rangeMinX,
-            y = rangeMinY,
-            z = rangeMinZ,
-            w = rangeMaxX - rangeMinX,
-            h = rangeMaxY - rangeMinY,
-            d = rangeMaxZ - rangeMinZ
-        }, candidates, seen
-        )
-
-        for _, o in ipairs(candidates) do
-            local player = self.players[o.userId]
-            -- 睡觉中的玩家免疫子弹 (冻结在床上)
-            if player ~= nil and o.userId ~= bullet.shooterId and player.sleepBedId == nil then
-                local hit, t = self:CheckBulletPlayerCCD(bullet, player)
-                if hit and t < minT then
-                    minT = t
-                    hitType = "player"
-                    hitData.userId = o.userId
-                    hitData.hitPos = {
-                        x = bullet.prevPos.x + (bullet.pos.x - bullet.prevPos.x) * t,
-                        y = bullet.prevPos.y + (bullet.pos.y - bullet.prevPos.y) * t,
-                        z = bullet.prevPos.z + (bullet.pos.z - bullet.prevPos.z) * t
-                    }
-                end
-            end
-        end
-
-        -- 2. Process the earliest hit
-        if hitType == "wall" or hitType == "env" then
-            -- 墙体与地面/边界同属环境碰撞, 复用墙体命中的击发效果通知
-            local hitPos = {
-                x = bullet.prevPos.x + (bullet.pos.x - bullet.prevPos.x) * minT,
-                y = bullet.prevPos.y + (bullet.pos.y - bullet.prevPos.y) * minT,
-                z = bullet.prevPos.z + (bullet.pos.z - bullet.prevPos.z) * minT
-            }
-            self:NotifyBulletWallHit(bulletId, bullet.shooterId, hitPos)
-            bullet.isExpired = true
-            toRemove[#toRemove + 1] = bulletId
-        elseif hitType == "player" then
-            self:NotifyPlayerHit(bulletId, hitData.userId, hitData.hitPos)
-            bullet.isExpired = true
-            toRemove[#toRemove + 1] = bulletId
-        end
-
-        -- 剩余射程耗尽: 距离模型的正常销毁条件 (子弹已飞满 shootDist)
-        if not bullet.isExpired and bullet.remainingDist <= 0.0001 then
-            bullet.isExpired = true
-            toRemove[#toRemove + 1] = bulletId
-        end
-
-        if bullet.isExpired then
-            goto continue
-        end
-
-        local range = {
-            x = bullet.pos.x - 10000,
-            y = bullet.pos.y - 10000,
-            z = bullet.pos.z - 10000,
-            w = 20000,
-            h = 20000,
-            d = 20000
-        }
-        local list = {}
-        local seen = {}
-        Map3DOctree.OcQuery(self.map3DOctree, range, list, seen)
-
-        if #list ~= 0 then
-            ---@type ProtoLua_ProtoCSMap3DNotifyBullet
-            local playersPayload = {
-                bulletId = bulletId,
-                shooterId = bullet.shooterId,
-                x = math.floor(bullet.pos.x + 0.5),
-                y = math.floor(bullet.pos.y + 0.5),
-                z = math.floor(bullet.pos.z + 0.5),
-                dirX = math.floor(bullet.dir.x * 10000 + 0.5),
-                dirY = math.floor(bullet.dir.y * 10000 + 0.5),
-                dirZ = math.floor(bullet.dir.z * 10000 + 0.5),
-                lifeTime = tostring(bullet.lifeTime - (timeMS - bullet.spawnTime)),
-                spawnTime = tostring(bullet.spawnTime)
-            }
-
-            for userId, pl in pairs(list) do
-                local player = PlayerMgr.GetPlayerByUserId(pl.userId)
-                if player ~= nil then
-                    MsgHandler:Send2Client(
-                        player:GetClientGID(), player:GetWorkerIdx(), ProtoLua_ProtoCmd.PROTO_CMD_CS_MAP3D_NOTIFY_BULLET,
-                        playersPayload
-                    )
-                end
-            end
-        end
-
-        ::continue::
-    end
-
-    -- 每颗子弹本 tick 至多入队一次 (各分支均 goto continue / isExpired 守卫), 直接按数量扣减
-    for _, bulletId in ipairs(toRemove) do
-        self.bullets[bulletId] = nil
-    end
-    if #toRemove > 0 then
-        self.bulletCount = self.bulletCount - #toRemove
-    end
-end
-
---- CCD碰撞检测
-function Map3D:CheckBulletPlayerCCD(bullet, player)
-    local dx = bullet.pos.x - bullet.prevPos.x
-    local dy = bullet.pos.y - bullet.prevPos.y
-    local dz = bullet.pos.z - bullet.prevPos.z
-
-    -- 玩家碰撞中心点在身体中部 (与八叉树查询扩展共用 PLAYER_HIT_CENTER_OFFSET)
-    local playerCenterY = player.pos.y + PLAYER_HIT_CENTER_OFFSET
-
-    local px = player.pos.x - bullet.prevPos.x
-    local py = playerCenterY - bullet.prevPos.y
-    local pz = player.pos.z - bullet.prevPos.z
-
-    local dirLenSq = dx * dx + dy * dy + dz * dz
-    if dirLenSq < 0.0001 then
-        local dist = math.sqrt(px * px + py * py + pz * pz)
-        local collisionRadius = bullet.collisionRadius + player.bodyRadius
-        return dist <= collisionRadius, 0
-    end
-
-    local tRaw = (px * dx + py * dy + pz * dz) / dirLenSq
-    -- 球心在枪口后方(tRaw<0)时不判定命中:
-    -- 起点位于球内时, 只有目标位于枪口前方才算命中,
-    -- 防止同位置玩家朝任意方向开枪都因 t=0 命中
-    if tRaw < 0 then
-        return false, 0
-    end
-    ---@type number
-    local t = math.min(1, tRaw)
-
-    local closestX = bullet.prevPos.x + t * dx
-    local closestY = bullet.prevPos.y + t * dy
-    local closestZ = bullet.prevPos.z + t * dz
-
-    local distX = player.pos.x - closestX
-    local distY = playerCenterY - closestY
-    local distZ = player.pos.z - closestZ
-    local distSq = distX * distX + distY * distY + distZ * distZ
-
-    local collisionRadius = bullet.collisionRadius + player.bodyRadius
-    if distSq <= collisionRadius * collisionRadius then
-        return true, t
-    end
-
-    return false, 0
-end
-
---- 线段 vs AABB 碰撞检测 (slab法), 盒按 r 向外扩展
----@param ox number              起点X
----@param oy number              起点Y
----@param oz number              起点Z
----@param dx number              位移X
----@param dy number              位移Y
----@param dz number              位移Z
----@param b  Map3DCollideBoxType 目标盒(绝对坐标)
----@param r  number              扩展半径
----@return number | nil 命中比例t(0~1), 未命中返回nil
-function Map3D:RayAABB(ox, oy, oz, dx, dy, dz, b, r)
-    ---@type number
-    local tmin = 0
-    ---@type number
-    local tmax = 1
-
-    -- X 轴
-    if math.abs(dx) < 0.000001 then
-        if ox < b.x - b.hw - r or ox > b.x + b.hw + r then return nil end
-    else
-        local inv = 1 / dx
-        local t1 = (b.x - b.hw - r - ox) * inv
-        local t2 = (b.x + b.hw + r - ox) * inv
-        if t1 > t2 then
-            t1, t2 = t2, t1
-        end
-        if t1 > tmin then tmin = t1 end
-        if t2 < tmax then tmax = t2 end
-        if tmin > tmax then return nil end
-    end
-
-    -- Y 轴
-    if math.abs(dy) < 0.000001 then
-        if oy < b.y - b.hh - r or oy > b.y + b.hh + r then return nil end
-    else
-        local inv = 1 / dy
-        local t1 = (b.y - b.hh - r - oy) * inv
-        local t2 = (b.y + b.hh + r - oy) * inv
-        if t1 > t2 then
-            t1, t2 = t2, t1
-        end
-        if t1 > tmin then tmin = t1 end
-        if t2 < tmax then tmax = t2 end
-        if tmin > tmax then return nil end
-    end
-
-    -- Z 轴
-    if math.abs(dz) < 0.000001 then
-        if oz < b.z - b.hd - r or oz > b.z + b.hd + r then return nil end
-    else
-        local inv = 1 / dz
-        local t1 = (b.z - b.hd - r - oz) * inv
-        local t2 = (b.z + b.hd + r - oz) * inv
-        if t1 > t2 then
-            t1, t2 = t2, t1
-        end
-        if t1 > tmin then tmin = t1 end
-        if t2 < tmax then tmax = t2 end
-        if tmin > tmax then return nil end
-    end
-
-    if tmin <= 1 then
-        return tmin
-    end
-    return nil
-end
-
---- 子弹与墙体/建筑碰撞检测 (CCD): 检测子弹本帧位移线段是否穿过任何碰撞盒
----@param bullet Map3DBulletType
----@return number | nil 最近命中比例t(0~1), 未命中返回nil
-function Map3D:CheckBulletWallCCD(bullet)
-    local dx = bullet.pos.x - bullet.prevPos.x
-    local dy = bullet.pos.y - bullet.prevPos.y
-    local dz = bullet.pos.z - bullet.prevPos.z
-
-    local r = bullet.collisionRadius
-    ---@type number
-    local bestT = 2
-
-    for i = 1, #self.collideBoxes do
-        local b = self.collideBoxes[i]
-        local t = self:RayAABB(bullet.prevPos.x, bullet.prevPos.y, bullet.prevPos.z, dx, dy, dz, b, r)
-        if t ~= nil and t < bestT then
-            bestT = t
-        end
-    end
-
-    if bestT <= 1 then
-        return bestT
-    end
-    return nil
-end
-
---- 子弹与环境(地面/地图边界)碰撞检测 (CCD)
---- 检测本帧位移线段是否穿过:
----   1. 地面平面 y = groundY (防止向下射击子弹钻入地下)
----   2. 地图边界盒 [0, size] 的六个面 (防止向上/出界射击子弹飞出地图)
---- 与墙体碰撞一样返回 [0,1] 内的命中比例t, 参与 minT 仲裁
----@param bullet Map3DBulletType
----@return number | nil 最近命中比例t(0~1), 未命中返回nil
-function Map3D:CheckBulletEnvCCD(bullet)
-    local dx = bullet.pos.x - bullet.prevPos.x
-    local dy = bullet.pos.y - bullet.prevPos.y
-    local dz = bullet.pos.z - bullet.prevPos.z
-    local ox = bullet.prevPos.x
-    local oy = bullet.prevPos.y
-    local oz = bullet.prevPos.z
-
-    local mapSize = self:GetSize()
-    ---@type number
-    local bestT = 2
-
-    -- 地面平面: 只有向下运动才可能命中
-    if dy < -0.000001 then
-        local t = (self.groundY - oy) / dy
-        if t > 0 and t <= 1 and t < bestT then
-            bestT = t
-        end
-    end
-
-    -- 地图边界: 各轴离开 [0, size] 的方向上的面
-    local function checkAxisExit(o, d, max)
-        if math.abs(d) >= 0.000001 then
-            local t = d > 0 and (max - o) / d or -o / d
-            if t > 0 and t <= 1 and t < bestT then
-                bestT = t
-            end
-        end
-    end
-    checkAxisExit(ox, dx, mapSize.x)
-    checkAxisExit(oy, dy, mapSize.y)
-    checkAxisExit(oz, dz, mapSize.z)
-
-    if bestT <= 1 then
-        return bestT
-    end
-    return nil
-end
-
--- 通知周围玩家子弹击中墙体/建筑
----@param bulletId  string
----@param shooterId string
----@param pos       Vec3f  碰撞点(绝对坐标)
-function Map3D:NotifyBulletWallHit(bulletId, shooterId, pos)
-    local MsgHandler = require("MsgHandlerLogic")
-    local PlayerMgr = require("PlayerMgrLogic")
-
-    local range = { x = pos.x - 10000, y = pos.y - 10000, z = pos.z - 10000, w = 20000, h = 20000, d = 20000 }
-    local list = {}
-    local seen = {}
-    Map3DOctree.OcQuery(self.map3DOctree, range, list, seen)
-
-    ---@type ProtoLua_ProtoCSMap3DNotifyBulletWallHit
-    local wallHitPayload = {
-        bulletId = bulletId,
-        shooterId = shooterId,
-        x = math.floor(pos.x + 0.5),
-        y = math.floor(pos.y + 0.5),
-        z = math.floor(pos.z + 0.5)
-    }
-
-    for _, pl in pairs(list) do
-        local player = PlayerMgr.GetPlayerByUserId(pl.userId)
-        if player ~= nil then
-            MsgHandler:Send2Client(
-                player:GetClientGID(), player:GetWorkerIdx(),
-                ProtoLua_ProtoCmd.PROTO_CMD_CS_MAP3D_NOTIFY_BULLET_WALL_HIT, wallHitPayload
-            )
-        end
-    end
+    Map3DBullet.UpdateBullets(self)
 end
 
 --- 玩家死亡重生: 位置重置到出生点, HP 回满, 速度/方向清零, 重插八叉树
@@ -1174,7 +650,7 @@ function Map3D:RespawnPlayer(userId)
     -- 防御: 若玩家仍处于睡眠状态则先释放床 (睡觉玩家免疫子弹, 理论不可达),
     -- 防止重生后床被永久占用
     if mapPlayer.sleepBedId ~= nil then
-        Map3DLogicBed.WakePlayer(self, userId)
+        Map3DBed.WakePlayer(self, userId)
     end
 
     -- 出生点: 与加入共用同一槽位语义 (按占用情况选槽, 避免两人同槽出生)
@@ -1196,60 +672,6 @@ function Map3D:RespawnPlayer(userId)
 
     -- 位置变了, 重插八叉树
     self:UpdatePlayerOctree(mapPlayer)
-end
-
--- 通知玩家被击中: 应用伤害, 广播真实 hp, 死亡则重生
-function Map3D:NotifyPlayerHit(bulletId, targetId, pos)
-    local MsgHandler = require("MsgHandlerLogic")
-    local PlayerMgr = require("PlayerMgrLogic")
-
-    local mapPlayer = self:GetMapPlayerByUserId(targetId)
-    if mapPlayer == nil then return end
-    local targetPlayer = PlayerMgr.GetPlayerByUserId(targetId)
-    if targetPlayer == nil then return end
-
-    -- 应用伤害
-    local damage = self:GetBulletDamage()
-    mapPlayer.hp = mapPlayer.hp - damage
-    local died = false
-    if mapPlayer.hp <= 0 then
-        mapPlayer.hp = 0
-        died = true
-    end
-
-    ---@type ProtoLua_ProtoCSMap3DNotifyHitPlayer
-    local hitProto = {
-        bulletId = bulletId,
-        targetId = targetId,
-        damage = damage,
-        targetX = math.floor(pos.x + 0.5),
-        targetY = math.floor(pos.y + 0.5),
-        targetZ = math.floor(pos.z + 0.5)
-    }
-    MsgHandler:Send2Client(
-        targetPlayer:GetClientGID(), targetPlayer:GetWorkerIdx(), ProtoLua_ProtoCmd.PROTO_CMD_CS_MAP3D_NOTIFY_HIT_PLAYER,
-        hitProto
-    )
-
-    ---@type ProtoLua_ProtoCSMap3DNotifyPlayerHurt
-    local hurtProto = {
-        targetId = targetId,
-        hp = mapPlayer.hp,
-        maxHp = mapPlayer.maxHp,
-        damage = damage,
-        x = math.floor(pos.x + 0.5),
-        y = math.floor(pos.y + 0.5),
-        z = math.floor(pos.z + 0.5)
-    }
-    MsgHandler:Send2Client(
-        targetPlayer:GetClientGID(), targetPlayer:GetWorkerIdx(),
-        ProtoLua_ProtoCmd.PROTO_CMD_CS_MAP3D_NOTIFY_PLAYER_HURT, hurtProto
-    )
-
-    -- 死亡: 重生 (位置重置到出生点, HP 回满), 重生后的真实HP随周期状态同步下发
-    if died then
-        self:RespawnPlayer(targetId)
-    end
 end
 
 ---@param timeMS integer
