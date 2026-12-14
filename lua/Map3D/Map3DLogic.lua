@@ -6,6 +6,7 @@ local Map3DOctree = require("Map3DOctreeLogic")
 local Map3DBed = require("Map3DBedLogic")
 local Map3DBullet = require("Map3DBulletLogic")
 local Map3DMapConfig = require("Map3DMapConfig")
+local Map3DPhysics = require("Map3DPhysicsLogic")
 local NumericBigInt = require("NumericBigIntLogic")
 local AlgorithmRandom = require("AlgorithmRandomLogic")
 
@@ -411,70 +412,18 @@ end
 --- 把玩家位置夹回世界范围: X/Z 夹回地图边界内(留身体半径余量), Y 不低于地面
 ---@param mapPlayer Map3DPlayerType
 function Map3D:ClampPlayerToWorld(mapPlayer)
-    local mapSize = self:GetSize()
-    local r = mapPlayer.bodyRadius
-
-    if mapPlayer.pos.x < r then mapPlayer.pos.x = r end
-    if mapPlayer.pos.z < r then mapPlayer.pos.z = r end
-    if mapPlayer.pos.x > mapSize.x - r then mapPlayer.pos.x = mapSize.x - r end
-    if mapPlayer.pos.z > mapSize.z - r then mapPlayer.pos.z = mapSize.z - r end
-    if mapPlayer.pos.y < mapPlayer.groundY then mapPlayer.pos.y = mapPlayer.groundY end
+    Map3DPhysics.ClampPlayerToWorld(self, mapPlayer)
 end
 
 --- 重新插入八叉树 (先移出旧节点再插入新节点)
 ---@param mapPlayer Map3DPlayerType
 function Map3D:UpdatePlayerOctree(mapPlayer)
-    if mapPlayer.map3DOctree ~= nil then
-        Map3DOctree.RemoveItemFromList(mapPlayer.map3DOctree, mapPlayer.userId)
-        mapPlayer.map3DOctree = nil
-    end
-    Map3DOctree.OcInsert(self.map3DOctree, mapPlayer)
+    Map3DPhysics.UpdatePlayerOctree(self, mapPlayer)
 end
 
 ---@param mapPlayer Map3DPlayerType
 function Map3D:PlayerPhysicsMove(mapPlayer)
-    -- 转为秒，避免 math.floor 截断导致位移为0
-    local dt = self:GetMapDbData().DT_MS / 1000.0
-
-    -- 目标速度
-    local targetVx = mapPlayer.dir.x * mapPlayer.maxSpeed
-    local targetVz = mapPlayer.dir.z * mapPlayer.maxSpeed
-
-    -- X/Z 轴速度平滑插值
-    local smoothFactor = 0.25
-    mapPlayer.v.x = mapPlayer.v.x + (targetVx - mapPlayer.v.x) * smoothFactor
-    mapPlayer.v.z = mapPlayer.v.z + (targetVz - mapPlayer.v.z) * smoothFactor
-
-    -- 保存上一帧位置
-    mapPlayer.prevPos.x = mapPlayer.pos.x
-    mapPlayer.prevPos.y = mapPlayer.pos.y
-    mapPlayer.prevPos.z = mapPlayer.pos.z
-
-    -- 更新位置 (不进行 floor 截断，保留精度)
-    mapPlayer.pos.x = mapPlayer.pos.x + mapPlayer.v.x * dt
-    mapPlayer.pos.z = mapPlayer.pos.z + mapPlayer.v.z * dt
-
-    -- Y轴物理模拟 (与客户端重力一致)
-    if mapPlayer.dir.y > 0 and mapPlayer.v.y == 0 and mapPlayer.pos.y <= mapPlayer.groundY then
-        mapPlayer.v.y = 10 -- 起跳初速度
-    end
-
-    mapPlayer.v.y = mapPlayer.v.y - 28 * dt -- 重力加速度
-    mapPlayer.pos.y = mapPlayer.pos.y + mapPlayer.v.y * dt
-
-    if mapPlayer.pos.y <= mapPlayer.groundY then
-        mapPlayer.pos.y = mapPlayer.groundY
-        mapPlayer.v.y = 0
-    end
-
-    -- 地图边界控制
-    self:ClampPlayerToWorld(mapPlayer)
-
-    -- 墙体/建筑碰撞 (服务器权威, 防止穿墙)
-    self:PlayerCollide(mapPlayer)
-
-    -- 更新八叉树
-    self:UpdatePlayerOctree(mapPlayer)
+    Map3DPhysics.PlayerPhysicsMove(self, mapPlayer)
 end
 
 --- 玩家与墙体/建筑的碰撞解析 (最小穿透轴, 服务器权威)
@@ -482,26 +431,7 @@ end
 --- 也不会从墙角滑穿到墙外; 贴墙时可平滑滑动。与客户端本地预测使用同一套盒数据。
 ---@param mapPlayer Map3DPlayerType
 function Map3D:PlayerCollide(mapPlayer)
-    local pos = mapPlayer.pos
-    local r = mapPlayer.bodyRadius
-
-    for i = 1, #self.collideBoxes do
-        local b = self.collideBoxes[i]
-        local dx = pos.x - b.x
-        local dz = pos.z - b.z
-        local hx = b.hw + r
-        local hz = b.hd + r
-
-        if dx > -hx and dx < hx and dz > -hz and dz < hz then
-            local px = hx - math.abs(dx)
-            local pz = hz - math.abs(dz)
-            if px < pz then
-                pos.x = pos.x + (dx > 0 and px or -px)
-            else
-                pos.z = pos.z + (dz > 0 and pz or -pz)
-            end
-        end
-    end
+    Map3DPhysics.PlayerCollide(self, mapPlayer)
 end
 
 --- 玩家间分离碰撞: 把两个在 XZ 平面上重叠的身体沿连线各推开一半
@@ -511,78 +441,13 @@ end
 ---@param b Map3DPlayerType
 ---@return boolean 是否发生了推开
 function Map3D:SeparatePlayers(a, b)
-    local ax, az = a.pos.x, a.pos.z
-    local bx, bz = b.pos.x, b.pos.z
-
-    local dx = bx - ax
-    local dz = bz - az
-    local minDist = a.bodyRadius + b.bodyRadius
-    local distSq = dx * dx + dz * dz
-    if distSq >= minDist * minDist then
-        return false
-    end
-
-    local dist = math.sqrt(distSq)
-    local ux, uz
-    if dist <= 0.0001 then
-        -- 完全重合: 单位向量无定义, 用固定方向兜底
-        ux, uz = 1, 0
-        dist = 0
-    else
-        ux, uz = dx / dist, dz / dist
-    end
-
-    -- 各推开一半重叠量
-    local push = (minDist - dist) * 0.5
-    a.pos.x = a.pos.x - ux * push
-    a.pos.z = a.pos.z - uz * push
-    b.pos.x = b.pos.x + ux * push
-    b.pos.z = b.pos.z + uz * push
-
-    -- 防止分离把玩家推进边界外/地下/墙里
-    self:ClampPlayerToWorld(a)
-    self:ClampPlayerToWorld(b)
-    self:PlayerCollide(a)
-    self:PlayerCollide(b)
-
-    return true
+    return Map3DPhysics.SeparatePlayers(self, a, b)
 end
 
 --- 每帧对所有玩家做两两分离 (O(n^2), 地图内玩家数小可接受),
 --- 避免玩家穿模重叠; 发生过位置变化的玩家最后统一重插八叉树
 function Map3D:UpdatePlayerSeparation()
-    ---@type table<integer, string>
-    local users = {}
-    for userId in pairs(self.players) do
-        users[#users + 1] = userId
-    end
-
-    local moved = {}
-    for i = 1, #users do
-        local a = self.players[users[i]]
-        if a.sleepBedId ~= nil then
-            goto continue_sep_a
-        end
-        for j = i + 1, #users do
-            local b = self.players[users[j]]
-            if b.sleepBedId ~= nil then
-                goto continue_sep_b
-            end
-            if self:SeparatePlayers(a, b) then
-                moved[a.userId] = true
-                moved[b.userId] = true
-            end
-            ::continue_sep_b::
-        end
-        ::continue_sep_a::
-    end
-
-    for userId in pairs(moved) do
-        local mapPlayer = self.players[userId]
-        if mapPlayer ~= nil then
-            self:UpdatePlayerOctree(mapPlayer)
-        end
-    end
+    Map3DPhysics.UpdatePlayerSeparation(self)
 end
 
 -- 玩家射击 (详见 Map3DBulletLogic.lua)
