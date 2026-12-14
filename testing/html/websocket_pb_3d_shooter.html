@@ -2150,6 +2150,10 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
         const JUMP_SPEED = 10;
         const MOVE_SPEED = 7;
         const INPUT_SEND_SPEED = 2;
+        // 位置突变检测阈值(平方, 世界单位): 服务器 20Hz 同步, 单 tick 位移上限约 1.75 单位,
+        // 两次同步间跳跃超过此距离必为传送(重生/回房), 此时直接瞬移而非插值平滑,
+        // 避免"被打死者像没死一样缓缓滑向出生点"
+        const TELEPORT_SNAP_DIST_SQ = 25; // 5 世界单位
         const key = {};
         addEventListener("keydown", e => {
             // 在任意输入框(聊天/控制台)内打字时不触发游戏按键
@@ -2588,10 +2592,21 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                         onGround = true;
                     }
 
-                    // 服务器权威校正：限制单次幅度 + 碰撞感知，避免被拉进墙体/建筑
-                    const corr = err => Math.max(-2, Math.min(2, err)) * Math.min(1, dt * 4);
-                    localPos.x += corr(serverPos.x - localPos.x);
-                    localPos.z += corr(serverPos.z - localPos.z);
+                    // 服务器权威校正：偏差过大(重生/传送)直接瞬移, 否则限制单次幅度平滑逼近
+                    const dxS = serverPos.x - localPos.x, dzS = serverPos.z - localPos.z;
+                    if (dxS * dxS + dzS * dzS > TELEPORT_SNAP_DIST_SQ) {
+                        // 重生/传送: 相机直接落到服务器权威位置(含高度)并清零速度,
+                        // 避免"像没死一样"平滑滑向出生点
+                        localPos.x = serverPos.x;
+                        localPos.y = serverPos.y;
+                        localPos.z = serverPos.z;
+                        velY.v = 0;
+                        onGround = true;
+                    } else {
+                        const corr = err => Math.max(-2, Math.min(2, err)) * Math.min(1, dt * 4);
+                        localPos.x += corr(serverPos.x - localPos.x);
+                        localPos.z += corr(serverPos.z - localPos.z);
+                    }
                     collide(localPos);
 
                     camera.position.set(localPos.x, localPos.y + EYE_HEIGHT, localPos.z);
@@ -2612,7 +2627,13 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             players.forEach((p, id) => {
                 if (id === selfId) return;
                 _dir.subVectors(p.targetPos, p.group.position);
-                p.group.position.lerp(p.targetPos, dt * 12);
+                // 位置突变检测(重生/传送): 目标位置与当前位置跳跃过大说明发生了瞬移,
+                // 直接同步角色模型到新位置而非插值平滑, 避免"被打死者像没死一样滑向出生点"
+                if (_dir.lengthSq() > TELEPORT_SNAP_DIST_SQ) {
+                    p.group.position.copy(p.targetPos);
+                } else {
+                    p.group.position.lerp(p.targetPos, dt * 12);
+                }
                 collide(p.group.position); // 补间逼近过程中同样做碰撞钳制，杜绝敌人穿墙闪现
                 if (_dir.lengthSq() > 0.001) {
                     _dir.y = 0;
