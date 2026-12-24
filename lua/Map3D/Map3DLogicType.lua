@@ -27,11 +27,13 @@
 ---@field weight         integer           重量
 ---@field lastSeq        integer           最后被本 tick 消费(已应用)的客户端输入seq (ack)
 ---@field lastClientTime string            客户端发送该seq时的客户端时间(ms)
----@field inputQueue     table<integer, table> 待消费输入命令队列 {seq,x,z,jump,clientTime}
+---@field inputQueue     table<integer, table> 待消费输入命令队列 {seq,x,z,jump,yaw,pitch,clientTime}
 ---@field lastQueuedSeq  integer           最后入队的输入seq (防重复/乱序)
 ---@field inputCredit    number            输入消费时间信用 (每tick+1, 消费1条-1, 上限4)
 ---@field jumpRequested  boolean           当前 tick 输入命令携带的跳跃请求
 ---@field dir            Vec3f             移动向量 (模长≤1 含模拟量, y恒0)
+---@field yaw            number            角色水平朝向角(弧度, 0=+Z, 归一化到[-π,π))
+---@field pitch          number            角色俯仰角(弧度, 范围[-π/2,π/2])
 ---@field speedRatio     number            速度放大比例
 ---@field maxSpeed       number            最大移动速度 px/s
 ---@field accel          number            保留字段(未使用)

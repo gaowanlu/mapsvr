@@ -19,12 +19,40 @@ local VEL_DATA_SCALE = 1000
 
 -- 输入向量量化放大倍数 (客户端 moveX/moveZ 为方向×1000, 模长≤1000)
 local INPUT_MOVE_SCALE = 1000
+-- 朝向角量化放大倍数 (客户端 yaw/pitch 为弧度×1000, 输入与状态同步共用)
+local ANGLE_DATA_SCALE = 1000
+local TWO_PI = math.pi * 2
+local HALF_PI = math.pi / 2
 -- 每个玩家待消费输入队列上限 (吸收 1s+ 网络抖动/瞬时卡顿突发; 防恶意客户端无限堆积)
 local MAX_INPUT_QUEUE = 32
 -- 模拟时间信用上限: 服务器每 tick 只增加 1 tick 的输入消费额度,
 -- 队列暂时为空时积累额度, 抖动突发到达时可用积压额度补追(最多一次补追4步),
 -- 保证长期平均移动速度不超过服务器 tick 限制 (防加速作弊)
 local MAX_INPUT_CREDIT = 4
+
+--- 归一化水平朝向角到 [-π, π)
+---@param yaw number
+---@return number
+local function NormalizeYaw(yaw)
+    yaw = yaw % TWO_PI
+    if yaw >= math.pi then
+        yaw = yaw - TWO_PI
+    end
+    return yaw
+end
+
+--- 限制俯仰角到 [-π/2, π/2]
+---@param pitch number
+---@return number
+local function ClampPitch(pitch)
+    if pitch > HALF_PI then
+        return HALF_PI
+    end
+    if pitch < -HALF_PI then
+        return -HALF_PI
+    end
+    return pitch
+end
 
 -- 构造新的3DMap对象
 ---@param mapId integer 地图ID
@@ -330,6 +358,9 @@ function Map3D:PlayerJoinMap(userId)
         lastSeq = 0,
         lastClientTime = "0",
         dir = { x = 0, y = 0, z = 0 },
+        -- 角色朝向 (弧度): 与移动向量 dir 独立, 静止时也可由输入更新并随状态广播
+        yaw = 0,
+        pitch = 0,
         -- 输入队列: 按 seq 排队, 每个固定 tick 消费一条 (客户端预测回滚的确认依据)
         inputQueue = {},
         lastQueuedSeq = 0,
@@ -421,6 +452,9 @@ function Map3D:MapPlayerInput(userId, message)
         x = x,
         z = z,
         jump = message.jump == true,
+        -- 朝向角随输入命令一起排队, 移动向量为0时仍会更新 (原地转向)
+        yaw = NormalizeYaw((message.yaw or 0) / ANGLE_DATA_SCALE),
+        pitch = ClampPitch((message.pitch or 0) / ANGLE_DATA_SCALE),
         clientTime = message.clientTime
     }
     map3DPlayer.lastQueuedSeq = seq
@@ -439,6 +473,9 @@ function Map3D:ConsumePlayerInput(mapPlayer)
     mapPlayer.dir.x = cmd.x
     mapPlayer.dir.z = cmd.z
     mapPlayer.dir.y = 0
+    -- 朝向独立于移动: 即使本 tick 静止 (dir=0), 也应用并同步客户端最新朝向
+    mapPlayer.yaw = cmd.yaw or 0
+    mapPlayer.pitch = cmd.pitch or 0
     mapPlayer.jumpRequested = cmd.jump
     mapPlayer.lastSeq = cmd.seq
     mapPlayer.lastClientTime = cmd.clientTime
@@ -543,7 +580,7 @@ function Map3D:UpdateBullets()
     Map3DBullet.UpdateBullets(self)
 end
 
---- 玩家死亡重生: 位置重置到出生点, HP 回满, 速度/方向清零, 重插八叉树
+--- 玩家死亡重生: 位置重置到出生点, HP 回满, 移动速度/输入方向清零 (朝向保留), 重插八叉树
 ---@param userId string
 function Map3D:RespawnPlayer(userId)
     local mapPlayer = self:GetMapPlayerByUserId(userId)
@@ -570,6 +607,7 @@ function Map3D:RespawnPlayer(userId)
     mapPlayer.dir.x = 0
     mapPlayer.dir.y = 0
     mapPlayer.dir.z = 0
+    -- 朝向 yaw/pitch 保留: 客户端重生后视角不重置, 下一帧输入会继续同步最新朝向
     mapPlayer.hp = mapPlayer.maxHp
     -- 丢弃死亡前残留的输入队列, 避免重生瞬间执行旧方向输入。
     -- 同时把已入队但被丢弃的 seq 直接 ack 掉, 让客户端回滚时不再重放这些旧输入;
@@ -618,6 +656,9 @@ function Map3D:BroadcastStateSnapshot(snapshotTimeMS, MsgHandler, PlayerMgr)
                     vX = math.floor(pl.v.x * VEL_DATA_SCALE + 0.5),
                     vY = math.floor(pl.v.y * VEL_DATA_SCALE + 0.5),
                     vZ = math.floor(pl.v.z * VEL_DATA_SCALE + 0.5),
+                    -- 角色朝向(弧度×1000): 由输入队列驱动, 与位置/速度同快照下发
+                    yaw = math.floor((pl.yaw or 0) * ANGLE_DATA_SCALE + 0.5),
+                    pitch = math.floor((pl.pitch or 0) * ANGLE_DATA_SCALE + 0.5),
                     -- 已应用的最后一条输入 seq (客户端预测回滚确认号)
                     lastSeq = pl.lastSeq,
                     lastClientTime = pl.lastClientTime,

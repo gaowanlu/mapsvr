@@ -141,6 +141,7 @@ message ProtoCSResMap3DPong
 
 // PROTO_CMD_CS_REQ_MAP3D_INPUT 地图3D内客户端上报输入
 // moveX/moveZ 为方向×1000 (模长≤1000, 支持模拟量);
+// yaw/pitch 为角色朝向×1000 (弧度, 即使静止/移动向量为0也会随输入同步);
 // 服务器按输入序列排队，每个固定 tick 消费一条，并以 lastSeq 确认（供客户端预测回滚）。
 message ProtoCSReqMap3DInput 
 {
@@ -151,6 +152,10 @@ message ProtoCSReqMap3DInput
     int32 moveZ=4;
     // 本输入 tick 是否请求起跳
     bool jump=5;
+    // 角色水平朝向角×1000 (弧度, 0=+Z, 归一化到[-π,π))
+    int32 yaw=6;
+    // 角色俯仰角×1000 (弧度, 范围[-π/2,π/2])
+    int32 pitch=7;
 }
 
 // PROTO_CMD_CS_MAP3D_NOTIFY_STATE_DATA 地图3D服务器同步状态给客户端
@@ -171,6 +176,10 @@ message ProtoMap3DPlayerPayload
     // 当前HP/最大HP: 随状态同步周期下发, 客户端无需依赖受伤通知即可获知真实HP
     int32 hp=10;
     int32 maxHp=11;
+    // 角色水平朝向角×1000 (弧度, 0=+Z, 归一化到[-π,π)); 静止时也可变更, 随快照同步给其他玩家
+    int32 yaw=12;
+    // 角色俯仰角×1000 (弧度, 范围[-π/2,π/2])
+    int32 pitch=13;
 }
 message ProtoCSMap3DNotifyStateData
 {
