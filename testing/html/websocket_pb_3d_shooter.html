@@ -1245,7 +1245,7 @@ message ProtoPackage{ ProtoCmd cmd=1; bytes protocol=2; }
 message ProtoCSReqLogin{ string userId=1; string password=2; string version=3; }
 message ProtoCSResLogin{ int32 ret=1; string sessionId=2; string serverVersion=3; }
 message ProtoCSMap3DNotifyInitData{ string userId=1; int32 x=2; int32 y=3; uint64 serverTime=4; int32 xSize=6; int32 ySize=7; int32 zSize=8; int32 mapId=9; int32 z=10; }
-message ProtoCSReqMap3DInput{ int32 dirX=1; int32 dirY=2; int32 dirZ=3; uint32 seq=4; uint64 clientTime=5; }
+message ProtoCSReqMap3DInput{ uint32 seq=1; uint64 clientTime=2; int32 moveX=3; int32 moveZ=4; bool jump=5; }
 message ProtoMap3DPlayerPayload{ string userId=1; int32 x=2; int32 y=3; int32 z=4; int32 vX=5; int32 vY=6; int32 vZ=7; uint32 lastSeq=8; uint64 lastClientTime=9; int32 hp=10; int32 maxHp=11; }
 message ProtoCSMap3DNotifyStateData{ uint64 serverTime=1; repeated ProtoMap3DPlayerPayload players=2; }
 message ProtoCSMap3DEnterReq{ uint32 mapId=1; }
@@ -1316,9 +1316,34 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
         const players = new Map();
         const bullets = new Map();
         let selfId = null;
-        let lastSeq = 0;
+        let lastSeq = 0;              // 本机输入 seq (也是客户端发送输入序号)
+        let jumpQueued = false;       // 下一个预测 tick 是否携带跳跃输入
         let kills = 0, deaths = 0;
         let myHp = 200, myMaxHp = 200;  // 服务器初始HP: 200/200
+
+        // ---- 网络同步/预测状态 (与服务器 20Hz 固定 tick 对齐) ----
+        const TICK_MS = 50;
+        const TICK_DT = TICK_MS / 1000;
+        const INPUT_SCALE = 1000;
+        const INTERP_DELAY_MS = 120;        // 远程玩家快照插值缓冲延迟
+        const INTERP_EXTRAP_MAX_MS = 120;   // 快照不足时最大外推时长
+        const INTERP_MAX_SNAPSHOTS = 30;
+        const RECONCILE_SMOOTH_RATE = 12;   // 预测误差视觉平滑衰减速率 (1/s)
+        const MAX_INPUT_HISTORY = 256;
+        const TELEPORT_SNAP_DIST_SQ = 25;   // 本机预测校正瞬移阈值 (5 世界单位)
+        const REMOTE_SNAP_DIST_SQ = 9;      // 远程快照跳变阈值 (3 世界单位, 重生/传送)
+        let tickAccum = 0;
+        let serverClockOffset = null;       // serverTime - performance.now()
+        let renderServerTime = null;        // 单调递增服务器渲染时间轴
+        const inputHistory = [];            // 未确认输入 {seq,x,z,jump}
+        const pred = {
+            pos: new THREE.Vector3(),
+            prevPos: new THREE.Vector3(),
+            vy: 0,
+            ready: false,
+            lastAckedSeq: 0,
+        };
+        const reconcileOffset = new THREE.Vector3();
 
         // ---- 床系统 ----
         const beds = new Map();          // bedId -> {x, z, w, d, rotY, color, sleeper, mesh, group}
@@ -1474,15 +1499,16 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                 }
                 case Cmd.PROTO_CMD_CS_MAP3D_NOTIFY_INIT_DATA: {
                     const d = T_Init.decode(msg.protocol);
+                    const rawPos = { x: d.x / 1000, y: d.y / 1000, z: d.z / 1000 };
                     // 首次收到位置时检测坐标基准：服务器返回绝对坐标(约500000)则建立本地偏移。
                     // 注意: 玩家可能出生在环状防重叠偏移点上(不等于地图中心), 此处只是临时锚点,
                     // MAP_DATA 下发地图中心绝对坐标后会重新校准并平移已放置的位置。
-                    if (!offsetReady && (Math.abs(d.x) > 10000 || Math.abs(d.z) > 10000)) {
-                        coordOffset.x = d.x; coordOffset.z = d.z;
+                    if (!offsetReady && (Math.abs(rawPos.x) > 10000 || Math.abs(rawPos.z) > 10000)) {
+                        coordOffset.x = rawPos.x; coordOffset.z = rawPos.z;
                         offsetReady = true;
-                        log("✓ 坐标预校准(出生点锚点): (" + d.x + "," + d.z + ")→(0,0), 等待地图中心精确校准");
+                        log("✓ 坐标预校准(出生点锚点): (" + rawPos.x + "," + rawPos.z + ")→(0,0), 等待地图中心精确校准");
                     }
-                    const sp = loc(d);
+                    const sp = loc(rawPos);
                     selfId = String(d.userId);
                     telemUserEl.textContent = selfId;
                     if (!players.has(selfId)) {
@@ -1493,16 +1519,19 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                     me.group.position.set(sp.x, sp.y, sp.z);
                     me.prevPos.set(sp.x, sp.y, sp.z);
                     me.targetPos.set(sp.x, sp.y, sp.z);
-                    localPos.set(sp.x, sp.y, sp.z);
-                    serverPos.set(sp.x, sp.y, sp.z);
+                    me.snapshots.length = 0;
+                    resetPrediction(sp.x, sp.y, sp.z);
                     break;
                 }
                 case Cmd.PROTO_CMD_CS_MAP3D_NOTIFY_STATE_DATA: {
-                    const s = T_State.decode(msg.protocol);
-                    document.getElementById("online").textContent = s.players.length;
-                    telemOnlineEl.textContent = String(s.players.length);
+                    const s = T_State.toObject(T_State.decode(msg.protocol), { longs: Number, defaults: true });
+                    const serverTime = Number(s.serverTime);
+                    const statePlayers = s.players || [];
+                    updateServerClockSample(serverTime, 0.02);
+                    document.getElementById("online").textContent = statePlayers.length;
+                    telemOnlineEl.textContent = String(statePlayers.length);
                     const seen = new Set();
-                    s.players.forEach(p => {
+                    statePlayers.forEach(p => {
                         const pId = String(p.userId);
                         seen.add(pId);
                         let m = players.get(pId);
@@ -1510,12 +1539,17 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                             m = createPlayerMesh(pId === selfId, pId);
                             players.set(pId, m);
                         }
-                        const lp = loc(p);
-                        m.targetPos.set(lp.x, lp.y, lp.z);
-                        // 服务器已做权威墙体碰撞, 同步坐标不会穿墙, 直接使用
+                        const rawPos = { x: p.x / 1000, y: p.y / 1000, z: p.z / 1000 };
+                        const lp = loc(rawPos);
+                        const vx = (p.vX || 0) / 1000;
+                        const vy = (p.vY || 0) / 1000;
+                        const vz = (p.vZ || 0) / 1000;
                         m.updateTime = performance.now();
                         if (pId === selfId) {
                             serverPos.set(lp.x, lp.y, lp.z);
+                            if (!selfSleeping) {
+                                reconcileSelf(lp.x, lp.y, lp.z, vy, p.lastSeq | 0);
+                            }
                             // 从状态同步更新HP (服务器每tick下发hp/maxHp)
                             const oldHp = myHp;
                             if (p.hp !== undefined && p.maxHp !== undefined) {
@@ -1530,6 +1564,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                                 }
                             }
                         } else {
+                            pushRemoteSnapshot(m, { t: serverTime, x: lp.x, y: lp.y, z: lp.z, vx, vy, vz });
                             // 存储其他玩家的HP信息 (用于击杀计数)
                             const oldHp = m.hp;
                             m.hp = p.hp;
@@ -1575,10 +1610,15 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                         if (dx !== 0 || dz !== 0) {
                             const shift = (v) => { v.x -= dx; v.z -= dz; };
                             shift(localPos); shift(serverPos);
+                            shift(pred.pos); shift(pred.prevPos);
                             players.forEach(m => {
                                 shift(m.group.position);
                                 shift(m.prevPos);
                                 shift(m.targetPos);
+                                for (let i = 0; i < m.snapshots.length; i++) {
+                                    m.snapshots[i].x -= dx;
+                                    m.snapshots[i].z -= dz;
+                                }
                             });
                             bullets.forEach(b => {
                                 if (b.mesh) shift(b.mesh.position);
@@ -1656,20 +1696,45 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                     const bedId = String(s.bedId), uid = String(s.userId);
                     // 床占用状态
                     setBedSleeper(bedId, s.sleeping ? uid : null);
+                    const rawPos = { x: s.x / 1000, y: s.y / 1000, z: s.z / 1000 };
+                    const pLocal = loc(rawPos);
                     if (uid === selfId) {
                         // 本人睡觉状态: 冻结本地输入, 位置锁定在床上
                         selfSleeping = s.sleeping;
                         selfSleepBedId = s.sleeping ? bedId : null;
                         if (s.sleeping) {
-                            const p = loc({ x: s.x, y: s.y, z: s.z });
-                            localPos.set(p.x, p.y, p.z);
-                            serverPos.set(p.x, p.y, p.z);
+                            jumpQueued = false;
+                            tickAccum = 0;
+                            inputHistory.length = 0;
+                            pred.pos.set(pLocal.x, pLocal.y, pLocal.z);
+                            pred.prevPos.copy(pred.pos);
+                            pred.vy = 0;
+                            pred.ready = true;
+                            reconcileOffset.set(0, 0, 0);
+                            localPos.set(pLocal.x, pLocal.y, pLocal.z);
+                            serverPos.set(pLocal.x, pLocal.y, pLocal.z);
                             velY.v = 0; onGround = true;
                             viewModel.visible = false;   // 隐藏枪
                             updateSleepUI(true);
                         } else {
+                            // 醒来: 丢弃睡眠前历史, 以当前位置为基线继续预测 (服务器同理已清空输入队列)
+                            inputHistory.length = 0;
+                            pred.prevPos.copy(pred.pos);
+                            pred.vy = 0;
+                            pred.ready = true;
+                            reconcileOffset.set(0, 0, 0);
+                            jumpQueued = false;
+                            tickAccum = 0;
                             viewModel.visible = true;
                             updateSleepUI(false);
+                        }
+                    } else {
+                        const pm = players.get(uid);
+                        if (pm) {
+                            pm.group.position.set(pLocal.x, pLocal.y, pLocal.z);
+                            pm.targetPos.set(pLocal.x, pLocal.y, pLocal.z);
+                            pm.snapshots.length = 0;
+                            pm.forceSnap = true;
                         }
                     }
                     break;
@@ -1721,13 +1786,12 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             sendInner(T_CreateU, { userId: document.getElementById("userId").value, password: document.getElementById("password").value }, Cmd.PROTO_CMD_CS_REQ_CREATE_USER);
         };
 
-        /* RTT 探测: 每 2.5s 发一次 3D ping (服务器未实现则显示 —) */
+        /* RTT 探测: 每 1.5s 发一次 3D ping (服务器未实现则显示 —) */
         setInterval(() => {
             if (ws && ws.readyState === 1) {
-                lastSeq++;
                 sendInner(T_Ping, { clientTime: Date.now() }, Cmd.PROTO_CMD_CS_REQ_MAP3D_PING);
             }
-        }, 2500);
+        }, 1500);
 
         /* ------- 房间文字聊天: T键 打开/关闭, Enter 发送, Esc 关闭 -------
            消息统一走服务器广播(PROTO_CMD_CS_MAP3D_NOTIFY_CHAT), 本机也回显, 不做本地echo */
@@ -2026,7 +2090,12 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             if (isSelf) group.visible = false;
             group.frustumCulled = false;
             scene.add(group);
-            return { group, mesh: pBody, label, prevPos: new THREE.Vector3(), targetPos: new THREE.Vector3(), updateTime: performance.now() };
+            return {
+                group, mesh: pBody, label, prevPos: new THREE.Vector3(), targetPos: new THREE.Vector3(),
+                updateTime: performance.now(),
+                // 快照插值: 按 serverTime 排序的权威状态缓冲 {t,x,y,z,vx,vy,vz}
+                snapshots: [], forceSnap: true,
+            };
         }
 
         function makeLabel(text) {
@@ -2110,7 +2179,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
 
         let yaw = 0, pitch = 0;
         const EYE_HEIGHT = 2.0;
-        const PLAYER_RADIUS = 0.6;
+        const PLAYER_RADIUS = 1.0;   // 与服务器 bodyRadius 一致, 保证本地预测确定性
         const blocker = document.getElementById("blocker");
         function enterGame() {
             if (isTouch) {
@@ -2149,11 +2218,6 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
         const GRAVITY = 28;
         const JUMP_SPEED = 10;
         const MOVE_SPEED = 7;
-        const INPUT_SEND_SPEED = 2;
-        // 位置突变检测阈值(平方, 世界单位): 服务器 20Hz 同步, 单 tick 位移上限约 1.75 单位,
-        // 两次同步间跳跃超过此距离必为传送(重生/回房), 此时直接瞬移而非插值平滑,
-        // 避免"被打死者像没死一样缓缓滑向出生点"
-        const TELEPORT_SNAP_DIST_SQ = 25; // 5 世界单位
         const key = {};
         addEventListener("keydown", e => {
             // 在任意输入框(聊天/控制台)内打字时不触发游戏按键
@@ -2173,7 +2237,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
 
         function tryJump() {
             if (selfSleeping) return;        // 睡觉中不能跳
-            if (onGround) { velY.v = JUMP_SPEED; onGround = false; }
+            jumpQueued = true;               // 排队到下一个预测 tick 的输入命令
         }
 
         /* ------- 床交互: E 键 上床/下床 ------- */
@@ -2316,13 +2380,13 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             }, { passive: false });
         }
 
-        // AABB 碰撞解析（最小穿透轴）：每次把重叠按 X/Z 中穿透较浅的一轴完全移出，
-        // 保证人物绝不进入墙体/建筑，也不会从墙角滑穿到墙外；贴墙时可平滑滑动。
+        // AABB 碰撞解析（最小穿透轴）：每次把重叠按 X/Z 中穿透较浅的一轴完全移出。
+        // 与服务器 Map3DPhysics.PlayerCollide 完全一致 (仅 X/Z 平面, 不含 Y 判定), 保证预测确定性。
         function collide(pos) {
             for (const o of obstacles) {
-                const dx = pos.x - o.mesh.position.x, dy = pos.y - o.mesh.position.y, dz = pos.z - o.mesh.position.z;
-                const hx = o.half.x + PLAYER_RADIUS, hy = o.half.y + 10, hz = o.half.z + PLAYER_RADIUS;
-                if (Math.abs(dx) < hx && Math.abs(dy) < hy && Math.abs(dz) < hz) {
+                const dx = pos.x - o.mesh.position.x, dz = pos.z - o.mesh.position.z;
+                const hx = o.half.x + PLAYER_RADIUS, hz = o.half.z + PLAYER_RADIUS;
+                if (Math.abs(dx) < hx && Math.abs(dz) < hz) {
                     const px = hx - Math.abs(dx), pz = hz - Math.abs(dz);
                     if (px < pz) pos.x += dx > 0 ? px : -px;
                     else pos.z += dz > 0 ? pz : -pz;
@@ -2344,45 +2408,239 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             return { dx, dz, mag };
         }
 
-        setInterval(() => {
-            if (!selfId) return;
-            if (selfSleeping) return;   // 睡觉中不发送移动输入 (服务器已冻结)
+        /* ------- 确定性移动单步 (与服务器 Map3DPhysics.PlayerPhysicsMove 完全一致)
+           积分顺序: 跳跃判定 -> X/Z 位移 -> 重力/Y 位移 -> 落地夹取 -> 墙体碰撞(XZ) ------- */
+        function simulateStep(st, moveX, moveZ, jump, dt) {
+            const vx = moveX * MOVE_SPEED;
+            const vz = moveZ * MOVE_SPEED;
+            if (jump && st.pos.y <= GROUND_Y + 0.0001 && st.vy <= 0) {
+                st.vy = JUMP_SPEED;
+            }
+            st.pos.x += vx * dt;
+            st.pos.z += vz * dt;
+            st.vy -= GRAVITY * dt;
+            st.pos.y += st.vy * dt;
+            if (st.pos.y <= GROUND_Y) {
+                st.pos.y = GROUND_Y;
+                st.vy = 0;
+            }
+            collide(st.pos);
+        }
+
+        function resetPrediction(x, y, z) {
+            lastSeq = 0;
+            jumpQueued = false;
+            tickAccum = 0;
+            inputHistory.length = 0;
+            pred.pos.set(x, y, z);
+            pred.prevPos.set(x, y, z);
+            pred.vy = 0;
+            pred.ready = true;
+            pred.lastAckedSeq = 0;
+            reconcileOffset.set(0, 0, 0);
+            serverPos.set(x, y, z);
+            localPos.set(x, y, z);
+            velY.v = 0;
+            onGround = true;
+        }
+
+        function sampleInputCommand() {
             const f = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
             const r = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
             const mv = computeMove(f, r);
-            let my = 0;
-            if (!onGround && velY.v > 0) my = INPUT_SEND_SPEED;
-            else if (key.shift || crouch.on) my = -INPUT_SEND_SPEED;
+            const ix = Math.round(mv.dx * mv.mag * INPUT_SCALE);
+            const iz = Math.round(mv.dz * mv.mag * INPUT_SCALE);
+            let fx = ix / INPUT_SCALE, fz = iz / INPUT_SCALE;
+            const len = Math.hypot(fx, fz);
+            if (len > 1) { fx /= len; fz /= len; }
+            const jump = jumpQueued === true;
+            jumpQueued = false;
+            return { ix, iz, x: fx, z: fz, jump };
+        }
 
-            // —— 本地预测方向探测 ——
-            // 权威碰撞(防穿墙)在服务器执行, 客户端用服务器下发的同一份盒数据做本地预测。
-            // 从本机当前位置向 X / Z 各轴独立做小步探测, 被 collide 推回 = 该轴有墙 → 该轴方向置零,
-            // 只把可通行方向发给服务器, 使本机预测与服务器权威位置在贴墙时保持一致(漂移最小)。
-            const PROBE = 1.0; // ≥ 服务器单帧最大位移，确保服务器不会冲过探测范围
-            let dirX = mv.dx * mv.mag;
-            let dirZ = mv.dz * mv.mag;
-
-            // X 轴探测：朝该方向走 PROBE，被推回说明有墙
-            if (Math.abs(dirX) > 0.001) {
-                const px = new THREE.Vector3(localPos.x + Math.sign(dirX) * PROBE, localPos.y, localPos.z);
-                const beforeX = px.x;
-                collide(px);
-                if (Math.abs(px.x - beforeX) > 0.001) dirX = 0;
+        function runPredictionTick() {
+            if (!selfId || selfSleeping || !pred.ready) return;
+            const inp = sampleInputCommand();
+            const seq = ++lastSeq;
+            const cmd = { seq, x: inp.x, z: inp.z, jump: inp.jump };
+            inputHistory.push(cmd);
+            if (inputHistory.length > MAX_INPUT_HISTORY) {
+                inputHistory.splice(0, inputHistory.length - MAX_INPUT_HISTORY);
             }
-            // Z 轴探测
-            if (Math.abs(dirZ) > 0.001) {
-                const pz = new THREE.Vector3(localPos.x, localPos.y, localPos.z + Math.sign(dirZ) * PROBE);
-                const beforeZ = pz.z;
-                collide(pz);
-                if (Math.abs(pz.z - beforeZ) > 0.001) dirZ = 0;
+            // 本地确定性预测单步
+            pred.prevPos.copy(pred.pos);
+            simulateStep(pred, cmd.x, cmd.z, cmd.jump, TICK_DT);
+            // 发送高精度输入命令 (固定 20Hz, 与服务器 tick 对齐)
+            sendInner(T_Input, {
+                moveX: inp.ix, moveZ: inp.iz, jump: cmd.jump, seq, clientTime: Date.now()
+            }, Cmd.PROTO_CMD_CS_REQ_MAP3D_INPUT);
+        }
+
+        const _oldPrev = new THREE.Vector3();
+        const _oldCurr = new THREE.Vector3();
+        const _newPrev = new THREE.Vector3();
+        const _newCurr = new THREE.Vector3();
+        const _replayState = { pos: new THREE.Vector3(), vy: 0 };
+        const _remotePos = new THREE.Vector3();
+
+        /* ------- 服务器确认 + 回滚重放 (rollback & replay) + 视觉误差平滑 ------- */
+        function reconcileSelf(sx, sy, sz, svy, ackSeq) {
+            if (!pred.ready) {
+                pred.pos.set(sx, sy, sz);
+                pred.prevPos.set(sx, sy, sz);
+                pred.vy = svy || 0;
+                pred.ready = true;
+                pred.lastAckedSeq = ackSeq;
+                return;
+            }
+            if (ackSeq < pred.lastAckedSeq) return; // 过期/乱序快照
+            if (ackSeq > lastSeq) return;           // 确认号超过已发送输入(异常)
+
+            let startIdx = 0;
+            while (startIdx < inputHistory.length && inputHistory[startIdx].seq <= ackSeq) startIdx++;
+            if (startIdx > 0) inputHistory.splice(0, startIdx);
+
+            _oldPrev.copy(pred.prevPos);
+            _oldCurr.copy(pred.pos);
+
+            _replayState.pos.set(sx, sy, sz);
+            _replayState.vy = svy;
+            let newVy;
+            if (inputHistory.length === 0) {
+                _newCurr.copy(_replayState.pos);
+                _newPrev.copy(_newCurr).add(_oldPrev).sub(_oldCurr);
+                newVy = svy;
+            } else {
+                for (let i = 0; i < inputHistory.length; i++) {
+                    const cmd = inputHistory[i];
+                    if (i === inputHistory.length - 1) _newPrev.copy(_replayState.pos);
+                    simulateStep(_replayState, cmd.x, cmd.z, cmd.jump, TICK_DT);
+                }
+                _newCurr.copy(_replayState.pos);
+                newVy = _replayState.vy;
+            }
+            pred.lastAckedSeq = ackSeq;
+
+            const errX = _newCurr.x - _oldCurr.x;
+            const errY = _newCurr.y - _oldCurr.y;
+            const errZ = _newCurr.z - _oldCurr.z;
+            const errSq = errX * errX + errY * errY + errZ * errZ;
+            lastDrift = Math.sqrt(errSq);
+
+            if (errSq > TELEPORT_SNAP_DIST_SQ) {
+                // 重生/传送: 直接瞬移
+                pred.pos.copy(_newCurr);
+                pred.prevPos.copy(_newCurr);
+                pred.vy = newVy;
+                reconcileOffset.set(0, 0, 0);
+                return;
             }
 
-            const sendX = Math.round(dirX * INPUT_SEND_SPEED);
-            const sendZ = Math.round(dirZ * INPUT_SEND_SPEED);
+            // 视觉连续性: 把新旧预测在渲染时刻的差值吸收到平滑偏移, 指数衰减
+            const alpha = Math.min(1, Math.max(0, tickAccum / TICK_DT));
+            const oldVx = _oldPrev.x + (_oldCurr.x - _oldPrev.x) * alpha;
+            const oldVy = _oldPrev.y + (_oldCurr.y - _oldPrev.y) * alpha;
+            const oldVz = _oldPrev.z + (_oldCurr.z - _oldPrev.z) * alpha;
+            const newVx = _newPrev.x + (_newCurr.x - _newPrev.x) * alpha;
+            const newVyPos = _newPrev.y + (_newCurr.y - _newPrev.y) * alpha;
+            const newVz = _newPrev.z + (_newCurr.z - _newPrev.z) * alpha;
+            reconcileOffset.x += oldVx - newVx;
+            reconcileOffset.y += oldVy - newVyPos;
+            reconcileOffset.z += oldVz - newVz;
 
-            lastSeq++;
-            sendInner(T_Input, { dirX: sendX, dirY: Math.round(my), dirZ: sendZ, seq: lastSeq, clientTime: Date.now() }, Cmd.PROTO_CMD_CS_REQ_MAP3D_INPUT);
-        }, 80);
+            pred.pos.copy(_newCurr);
+            pred.prevPos.copy(_newPrev);
+            pred.vy = newVy;
+        }
+
+        /* ------- 远程玩家快照缓冲/插值 ------- */
+        function updateServerClockSample(serverTime, alpha) {
+            if (!serverTime || serverTime <= 0) return;
+            const sample = serverTime - performance.now();
+            if (serverClockOffset === null) serverClockOffset = sample;
+            else serverClockOffset += (sample - serverClockOffset) * alpha;
+        }
+
+        function currentRenderServerTime() {
+            if (serverClockOffset === null) return null;
+            const rt = performance.now() + serverClockOffset - INTERP_DELAY_MS;
+            if (renderServerTime !== null && rt < renderServerTime) return renderServerTime;
+            renderServerTime = rt;
+            return rt;
+        }
+
+        function pushRemoteSnapshot(m, snap) {
+            const snaps = m.snapshots;
+            if (snaps.length > 0) {
+                const last = snaps[snaps.length - 1];
+                if (snap.t < last.t) return;
+                if (snap.t === last.t) {
+                    snaps[snaps.length - 1] = snap;
+                    m.targetPos.set(snap.x, snap.y, snap.z);
+                    return;
+                }
+                const dx = snap.x - last.x, dy = snap.y - last.y, dz = snap.z - last.z;
+                if (dx * dx + dy * dy + dz * dz > REMOTE_SNAP_DIST_SQ) {
+                    snaps.length = 0;
+                    m.forceSnap = true;
+                }
+            } else {
+                m.forceSnap = true;
+            }
+            snaps.push(snap);
+            while (snaps.length > INTERP_MAX_SNAPSHOTS) snaps.shift();
+            m.targetPos.set(snap.x, snap.y, snap.z);
+        }
+
+        // 防过冲 Hermite 切线 (撞墙急停/落地/跳跃顶点时避免位置回弹)
+        function clampedTangent(delta, vdt) {
+            if (delta === 0) return 0;
+            const sign = delta > 0 ? 1 : -1;
+            if ((vdt > 0 ? 1 : vdt < 0 ? -1 : 0) !== sign) return 0;
+            return sign * Math.min(Math.abs(vdt), Math.abs(delta));
+        }
+
+        function evalRemotePosition(m, renderTime, out) {
+            const snaps = m.snapshots;
+            if (snaps.length === 0) return false;
+            const first = snaps[0];
+            if (renderTime <= first.t) { out.set(first.x, first.y, first.z); return true; }
+            const last = snaps[snaps.length - 1];
+            if (renderTime >= last.t) {
+                // 快照不足时短时外推(竖直方向含重力), 上限 INTERP_EXTRAP_MAX_MS
+                const ext = Math.min(renderTime - last.t, INTERP_EXTRAP_MAX_MS) / 1000;
+                out.set(
+                    last.x + last.vx * ext,
+                    last.y + last.vy * ext - 0.5 * GRAVITY * ext * ext,
+                    last.z + last.vz * ext
+                );
+                if (out.y < GROUND_Y) out.y = GROUND_Y;
+                return true;
+            }
+            let i = snaps.length - 2;
+            while (i > 0 && snaps[i].t > renderTime) i--;
+            const a = snaps[i], b = snaps[i + 1];
+            const span = b.t - a.t;
+            if (span <= 0) { out.set(b.x, b.y, b.z); return true; }
+            const u = (renderTime - a.t) / span;
+            const dt = span / 1000;
+            const u2 = u * u, u3 = u2 * u;
+            const h00 = 2 * u3 - 3 * u2 + 1;
+            const h10 = (u3 - 2 * u2 + u) * dt;
+            const h01 = -2 * u3 + 3 * u2;
+            const h11 = (u3 - u2) * dt;
+            const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+            const m0x = clampedTangent(dx, a.vx * dt), m1x = clampedTangent(dx, b.vx * dt);
+            const m0y = clampedTangent(dy, a.vy * dt), m1y = clampedTangent(dy, b.vy * dt);
+            const m0z = clampedTangent(dz, a.vz * dt), m1z = clampedTangent(dz, b.vz * dt);
+            out.set(
+                h00 * a.x + h10 * m0x + h01 * b.x + h11 * m1x,
+                h00 * a.y + h10 * m0y + h01 * b.y + h11 * m1y,
+                h00 * a.z + h10 * m0z + h01 * b.z + h11 * m1z
+            );
+            if (out.y < GROUND_Y) out.y = GROUND_Y;
+            return true;
+        }
 
         let lastShootTime = 0;
         const SHOOT_COOLDOWN = 140;
@@ -2490,10 +2748,9 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             if (cpAccum < 0.1) return;
             cpAccum = 0;
 
-            // 漂移采样: |本机预测 - 服务器权威|
+            // 漂移指标: 使用回滚重放时的预测误差 (同一 seq 的本机预测 vs 服务器权威), 不受网络延迟影响
             if (selfId) {
-                lastDrift = Math.hypot(localPos.x - serverPos.x, localPos.y - serverPos.y, localPos.z - serverPos.z);
-                driftGood = lastDrift < 3;
+                driftGood = lastDrift < 1.0;
                 driftBuf.push(lastDrift);
                 if (driftBuf.length > 40) driftBuf.shift();
             }
@@ -2562,8 +2819,31 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
 
         function animate() {
             requestAnimationFrame(animate);
-            const dt = Math.min(clock.getDelta(), 0.05);
+            const dt = Math.min(clock.getDelta(), 0.1);
 
+            // 1. 固定 20Hz tick 预测 + 输入发送 (与服务器固定步一致)
+            if (selfId && !selfSleeping && pred.ready) {
+                tickAccum += dt;
+                let steps = 0;
+                while (tickAccum >= TICK_DT && steps < 4) {
+                    tickAccum -= TICK_DT;
+                    runPredictionTick();
+                    steps++;
+                }
+                if (steps === 4 && tickAccum > TICK_DT) tickAccum = TICK_DT;
+            } else {
+                tickAccum = 0;
+            }
+
+            // 2. 预测校正视觉偏移指数衰减
+            const off = reconcileOffset;
+            if (off.lengthSq() > 1e-10) {
+                off.multiplyScalar(Math.exp(-RECONCILE_SMOOTH_RATE * dt));
+            } else {
+                off.set(0, 0, 0);
+            }
+
+            // 3. 本机相机 (预测关键帧插值 + 平滑校正偏移)
             if (selfId) {
                 if (selfSleeping) {
                     // 睡觉中: 位置锁定在床上, 忽略移动/重力/服务器校正
@@ -2572,43 +2852,17 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                     camera.rotation.y = yaw;
                     camera.rotation.x = -0.35;   // 略微后仰, 躺在床上视角
                     torch.position.copy(camera.position);
-                } else {
-                    _f.set(Math.sin(yaw), 0, Math.cos(yaw));
-                    _r.set(Math.cos(yaw), 0, -Math.sin(yaw));
-                    const mv = computeMove(_f, _r);
-                    const s = mv.mag * MOVE_SPEED * dt;
-
-                    // 移动 + 最小穿透碰撞解析：贴墙滑动、不可穿墙
-                    localPos.x += mv.dx * s;
-                    localPos.z += mv.dz * s;
+                } else if (pred.ready) {
+                    const alpha = Math.min(1, Math.max(0, tickAccum / TICK_DT));
+                    const prev = pred.prevPos, cur = pred.pos;
+                    localPos.set(
+                        prev.x + (cur.x - prev.x) * alpha + off.x,
+                        prev.y + (cur.y - prev.y) * alpha + off.y,
+                        prev.z + (cur.z - prev.z) * alpha + off.z
+                    );
                     collide(localPos);
-
-                    // 重力
-                    velY.v -= GRAVITY * dt;
-                    localPos.y += velY.v * dt;
-                    if (localPos.y <= GROUND_Y) {
-                        localPos.y = GROUND_Y;
-                        velY.v = 0;
-                        onGround = true;
-                    }
-
-                    // 服务器权威校正：偏差过大(重生/传送)直接瞬移, 否则限制单次幅度平滑逼近
-                    const dxS = serverPos.x - localPos.x, dzS = serverPos.z - localPos.z;
-                    if (dxS * dxS + dzS * dzS > TELEPORT_SNAP_DIST_SQ) {
-                        // 重生/传送: 相机直接落到服务器权威位置(含高度)并清零速度,
-                        // 避免"像没死一样"平滑滑向出生点
-                        localPos.x = serverPos.x;
-                        localPos.y = serverPos.y;
-                        localPos.z = serverPos.z;
-                        velY.v = 0;
-                        onGround = true;
-                    } else {
-                        const corr = err => Math.max(-2, Math.min(2, err)) * Math.min(1, dt * 4);
-                        localPos.x += corr(serverPos.x - localPos.x);
-                        localPos.z += corr(serverPos.z - localPos.z);
-                    }
-                    collide(localPos);
-
+                    velY.v = pred.vy;
+                    onGround = cur.y <= GROUND_Y + 0.0001;
                     camera.position.set(localPos.x, localPos.y + EYE_HEIGHT, localPos.z);
                     camera.rotation.order = "YXZ";
                     camera.rotation.y = yaw;
@@ -2624,38 +2878,44 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             viewModel.position.z += (0 - viewModel.position.z) * Math.min(1, dt * 12);
             if (firing && selfId && Date.now() - lastShootTime >= SHOOT_COOLDOWN) shoot();
 
-            players.forEach((p, id) => {
-                if (id === selfId) return;
-                _dir.subVectors(p.targetPos, p.group.position);
-                // 位置突变检测(重生/传送): 目标位置与当前位置跳跃过大说明发生了瞬移,
-                // 直接同步角色模型到新位置而非插值平滑, 避免"被打死者像没死一样滑向出生点"
-                if (_dir.lengthSq() > TELEPORT_SNAP_DIST_SQ) {
-                    p.group.position.copy(p.targetPos);
-                } else {
-                    p.group.position.lerp(p.targetPos, dt * 12);
-                }
-                collide(p.group.position); // 补间逼近过程中同样做碰撞钳制，杜绝敌人穿墙闪现
-                if (_dir.lengthSq() > 0.001) {
-                    _dir.y = 0;
-                    _dir.normalize();
-                    const targetRot = Math.atan2(_dir.x, _dir.z);
-                    let rotDiff = targetRot - p.group.rotation.y;
-                    while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
-                    while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
-                    p.group.rotation.y += rotDiff * dt * 10;
-                }
-                // 墙体遮挡：视线被建筑挡住时隐藏敌人，防止“隔墙透视”
-                _occ.subVectors(p.group.position, camera.position);
-                _occ.y += 1.8;
-                const occDist = _occ.length();
-                if (occDist > 0.5) {
-                    _occ.normalize();
-                    occlusionRay.set(camera.position, _occ);
-                    occlusionRay.far = occDist - 0.2;
-                    const wallHits = occlusionRay.intersectObjects(obstacleMeshes, false);
-                    p.group.visible = wallHits.length === 0;
-                }
-            });
+            // 4. 远程玩家: 服务器时间轴快照插值 (防过冲 Hermite + 有限速度外推)
+            const renderTime = currentRenderServerTime();
+            if (renderTime !== null) {
+                players.forEach((p, id) => {
+                    if (id === selfId) return;
+                    if (p.snapshots.length === 0) return;
+                    if (!evalRemotePosition(p, renderTime, _remotePos)) return;
+                    if (p.forceSnap) {
+                        p.group.position.copy(_remotePos);
+                        p.forceSnap = false;
+                    } else {
+                        const prevX = p.group.position.x;
+                        const prevZ = p.group.position.z;
+                        p.group.position.copy(_remotePos);
+                        collide(p.group.position);
+                        const ddx = p.group.position.x - prevX;
+                        const ddz = p.group.position.z - prevZ;
+                        if (ddx * ddx + ddz * ddz > 1e-8) {
+                            const targetRot = Math.atan2(ddx, ddz);
+                            let rotDiff = targetRot - p.group.rotation.y;
+                            while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
+                            while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
+                            p.group.rotation.y += rotDiff * (1 - Math.exp(-12 * dt));
+                        }
+                    }
+                    // 墙体遮挡：视线被建筑挡住时隐藏敌人，防止“隔墙透视”
+                    _occ.subVectors(p.group.position, camera.position);
+                    _occ.y += 1.8;
+                    const occDist = _occ.length();
+                    if (occDist > 0.5) {
+                        _occ.normalize();
+                        occlusionRay.set(camera.position, _occ);
+                        occlusionRay.far = occDist - 0.2;
+                        const wallHits = occlusionRay.intersectObjects(obstacleMeshes, false);
+                        p.group.visible = wallHits.length === 0;
+                    }
+                });
+            }
 
             const now = performance.now();
             bullets.forEach((bl, id) => {

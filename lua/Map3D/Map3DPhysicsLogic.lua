@@ -7,7 +7,10 @@
 --
 -- 规则:
 --   * 所有坐标为绝对坐标 (与 collideBoxes 同基准)
---   * 玩家移动: X/Z 目标速度平滑插值 (smoothFactor), Y 重力模拟 (重力 28, 起跳 10)
+--   * 玩家移动: 输入方向即时驱动速度 (v = dir * maxSpeed, 不做逐 tick 平滑),
+--     固定 dt=DT_MS/1000 积分; 与客户端本地预测共用同一套确定性积分顺序,
+--     保证客户端按 seq 回滚重放时与服务器逐 tick 一致
+--   * 跳跃: jumpRequested 由本 tick 消费的输入命令携带 (起跳初速度 10, 重力 28)
 --   * 墙体碰撞: 最小穿透轴完全移出, 防止穿墙/滑穿墙角
 --   * 玩家分离: XZ 平面推开一半重叠量, 双方重新夹回世界范围并做一次墙体碰撞
 --   * 睡觉玩家由调用方 (FixedUpdate) 通过 sleepBedId 守卫, 本模块不感知睡眠状态
@@ -41,35 +44,39 @@ function Map3DPhysics.UpdatePlayerOctree(map, mapPlayer)
     Map3DOctree.OcInsert(map.map3DOctree, mapPlayer)
 end
 
+--- 确定性物理单步: 服务器权威与客户端本地预测使用完全一致的积分顺序
+---   1. 速度直接取输入向量 × maxSpeed (dir.x/dir.z 已含模拟量模长, 范围 ≤1)
+---   2. jumpRequested 且在地面: 起跳
+---   3. X/Z 位移
+---   4. 重力与 Y 位移, 落地夹取
+---   5. 世界边界夹取
+---   6. 墙体碰撞解析 (XZ 最小穿透轴)
 ---@param map Map3D
 ---@param mapPlayer Map3DPlayerType
 function Map3DPhysics.PlayerPhysicsMove(map, mapPlayer)
     -- 转为秒，避免 math.floor 截断导致位移为0
     local dt = map:GetMapDbData().DT_MS / 1000.0
 
-    -- 目标速度
-    local targetVx = mapPlayer.dir.x * mapPlayer.maxSpeed
-    local targetVz = mapPlayer.dir.z * mapPlayer.maxSpeed
-
-    -- X/Z 轴速度平滑插值
-    local smoothFactor = 0.25
-    mapPlayer.v.x = mapPlayer.v.x + (targetVx - mapPlayer.v.x) * smoothFactor
-    mapPlayer.v.z = mapPlayer.v.z + (targetVz - mapPlayer.v.z) * smoothFactor
+    -- 目标速度: 即时生效 (确定性移动模型, 无速度平滑)
+    mapPlayer.v.x = mapPlayer.dir.x * mapPlayer.maxSpeed
+    mapPlayer.v.z = mapPlayer.dir.z * mapPlayer.maxSpeed
 
     -- 保存上一帧位置
     mapPlayer.prevPos.x = mapPlayer.pos.x
     mapPlayer.prevPos.y = mapPlayer.pos.y
     mapPlayer.prevPos.z = mapPlayer.pos.z
 
-    -- 更新位置 (不进行 floor 截断，保留精度)
+    -- 跳跃: 仅在地面且未上升时由本 tick 输入命令触发
+    if mapPlayer.jumpRequested and mapPlayer.pos.y <= mapPlayer.groundY + 0.0001 and mapPlayer.v.y <= 0 then
+        mapPlayer.v.y = 10 -- 起跳初速度
+    end
+    mapPlayer.jumpRequested = false
+
+    -- X/Z 位移
     mapPlayer.pos.x = mapPlayer.pos.x + mapPlayer.v.x * dt
     mapPlayer.pos.z = mapPlayer.pos.z + mapPlayer.v.z * dt
 
-    -- Y轴物理模拟 (与客户端重力一致)
-    if mapPlayer.dir.y > 0 and mapPlayer.v.y == 0 and mapPlayer.pos.y <= mapPlayer.groundY then
-        mapPlayer.v.y = 10 -- 起跳初速度
-    end
-
+    -- Y轴重力积分 (与客户端一致)
     mapPlayer.v.y = mapPlayer.v.y - 28 * dt -- 重力加速度
     mapPlayer.pos.y = mapPlayer.pos.y + mapPlayer.v.y * dt
 

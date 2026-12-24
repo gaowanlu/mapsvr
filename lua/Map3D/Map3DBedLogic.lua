@@ -140,6 +140,10 @@ function Map3DBed.SleepPlayer(map, userId, bed)
     player.dir.y = 0
     player.dir.z = 0
     player.sleepBedId = bed.bedId
+    -- 丢弃睡眠前排队的移动输入, 避免醒来瞬间执行过期输入
+    player.inputQueue = {}
+    player.jumpRequested = false
+    player.inputCredit = 0
     bed.sleeper = userId
 
     -- 位置变了, 重插八叉树 (保证状态广播/子弹查询仍能查到该玩家)
@@ -159,6 +163,10 @@ function Map3DBed.WakePlayer(map, userId)
 
     local bed = Map3DBed.GetBed(map, player.sleepBedId)
     player.sleepBedId = nil
+    -- 丢弃睡眠期间可能残留的输入队列, 醒来后从新输入 seq 继续
+    player.inputQueue = {}
+    player.jumpRequested = false
+    player.inputCredit = 0
     if bed ~= nil and bed.sleeper == userId then
         bed.sleeper = nil
     end
@@ -181,9 +189,10 @@ function Map3DBed.NotifySleep(map, bedId, userId, sleeping, pos)
         bedId = bedId,
         userId = userId,
         sleeping = sleeping,
-        x = math.floor(pos.x),
-        y = math.floor(pos.y),
-        z = math.floor(pos.z)
+        -- 玩家绝对坐标×1000
+        x = math.floor(pos.x * MAP_DATA_SCALE + 0.5),
+        y = math.floor(pos.y * MAP_DATA_SCALE + 0.5),
+        z = math.floor(pos.z * MAP_DATA_SCALE + 0.5)
     }
 
     for targetId in pairs(map.players) do

@@ -75,9 +75,10 @@ function PlayerCmptMap3D:EnterNewMap(mapId)
     ---@type ProtoLua_ProtoCSMap3DNotifyInitData
     local protoCSMap3DNotifyInitData = {
         userId = self:GetPlayer():GetUserId(),
-        x = math.ceil(mapPlayer.pos.x),
-        y = math.ceil(mapPlayer.pos.y),
-        z = math.ceil(mapPlayer.pos.z),
+        -- 出生点绝对坐标×1000
+        x = math.floor(mapPlayer.pos.x * 1000 + 0.5),
+        y = math.floor(mapPlayer.pos.y * 1000 + 0.5),
+        z = math.floor(mapPlayer.pos.z * 1000 + 0.5),
         serverTime = tostring(map:GetLastTickTimeMS()),
         xSize = map:GetSize().x,
         ySize = map:GetSize().y,
@@ -122,10 +123,9 @@ end
 function PlayerCmptMap3D:PingReq()
     if self:HasInMap() then
         local currMap = Map3DMgr.GetMap(self.nowMapId)
-        if currMap == nil then
-            return TimeMgr.GetMS()
+        if currMap ~= nil then
+            return currMap:GetLastTickTimeMS()
         end
-        return currMap:GetLastTickTimeMS()
     end
     return TimeMgr.GetMS()
 end
@@ -142,13 +142,7 @@ function PlayerCmptMap3D:MapInputReq(message)
         return
     end
 
-    local dirX = message.dirX
-    local dirY = message.dirY
-    local dirZ = message.dirZ
-    local seq = message.seq
-    local clientTime = message.clientTime
-
-    currMap:MapPlayerInput(self:GetPlayer():GetUserId(), dirX, dirY, dirZ, seq, clientTime)
+    currMap:MapPlayerInput(self:GetPlayer():GetUserId(), message)
 end
 
 ---@param message ProtoLua_ProtoCSReqMap3DShoot

@@ -12,7 +12,8 @@
 ---@field id                  integer 地图ID
 ---@field TICK_RATE           integer 帧率
 ---@field DT_MS               integer 每帧时间间隔 毫秒
----@field lastTickTimeMS      integer 执行上一次tick的毫秒时间戳
+---@field lastTickTimeMS      integer 执行上一次tick的毫秒时间戳 (OnTick墙钟, 用于计算帧间隔)
+---@field snapshotTimeMS      integer 最近一次固定步模拟的服务器时间戳 (ms, 状态快照/时钟同步基准)
 ---@field durationAccumulator number  帧时常累计时间毫秒
 ---@field size                Vec3i   地图大小
 
@@ -24,13 +25,17 @@
 ---@field v              Vec3f             速度
 ---@field gravity        integer           重力
 ---@field weight         integer           重量
----@field lastSeq        integer           最后收到并应用的客户端输入seq
+---@field lastSeq        integer           最后被本 tick 消费(已应用)的客户端输入seq (ack)
 ---@field lastClientTime string            客户端发送该seq时的客户端时间(ms)
----@field dir            Vec3f             方向
+---@field inputQueue     table<integer, table> 待消费输入命令队列 {seq,x,z,jump,clientTime}
+---@field lastQueuedSeq  integer           最后入队的输入seq (防重复/乱序)
+---@field inputCredit    number            输入消费时间信用 (每tick+1, 消费1条-1, 上限4)
+---@field jumpRequested  boolean           当前 tick 输入命令携带的跳跃请求
+---@field dir            Vec3f             移动向量 (模长≤1 含模拟量, y恒0)
 ---@field speedRatio     number            速度放大比例
----@field maxSpeed       number            目标最大速度 px/ms
----@field accel          number            加速度 px/ms^2
----@field friction       number            每帧速度衰减系数
+---@field maxSpeed       number            最大移动速度 px/s
+---@field accel          number            保留字段(未使用)
+---@field friction       number            保留字段(未使用)
 ---@field bodyRadius     number            角色碰撞半径
 ---@field map3DOctree    Map3DOctree | nil 所在地图八叉树节点
 ---@field lastChatMS     integer | nil     上一次发送聊天消息的时间(ms), 用于限频
@@ -38,7 +43,6 @@
 ---@field sleepBedId     string | nil      正在睡的床ID (nil=未睡觉), 非nil时该玩家被服务器冻结
 ---@field hp             integer           当前HP
 ---@field maxHp          integer           最大HP
----@field lastInputMS    integer | nil     上一次接收输入的时间(ms), 用于输入限频
 
 ---@class Map3DBulletType
 ---@field bulletId        string

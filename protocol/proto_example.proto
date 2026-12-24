@@ -115,6 +115,7 @@ message ProtoCSMapLeaveRes
 message ProtoCSMap3DNotifyInitData
 {
     string userId=1;
+    // 出生点绝对坐标×1000
     int32 x=2;
     int32 y=3;
     uint64 serverTime=4;
@@ -139,26 +140,32 @@ message ProtoCSResMap3DPong
 }
 
 // PROTO_CMD_CS_REQ_MAP3D_INPUT 地图3D内客户端上报输入
+// moveX/moveZ 为方向×1000 (模长≤1000, 支持模拟量);
+// 服务器按输入序列排队，每个固定 tick 消费一条，并以 lastSeq 确认（供客户端预测回滚）。
 message ProtoCSReqMap3DInput 
 {
-    int32 dirX=1;
-    int32 dirY=2;
-    int32 dirZ=3;
-    uint32 seq=4;
-    uint64 clientTime=5;
+    uint32 seq=1;
+    uint64 clientTime=2;
+    // 移动向量×1000 (x/z 平面, 模长≤1000; 1000=满速)
+    int32 moveX=3;
+    int32 moveZ=4;
+    // 本输入 tick 是否请求起跳
+    bool jump=5;
 }
 
 // PROTO_CMD_CS_MAP3D_NOTIFY_STATE_DATA 地图3D服务器同步状态给客户端
 message ProtoMap3DPlayerPayload
 {
     string userId=1;
+    // 绝对坐标×1000 (~0.001 世界单位精度)
     int32 x=2;
     int32 y=3;
     int32 z=4;
-    // 速度(px/s)×1000: 如 7 px/s → 7000, 客户端还原需 /1000
+    // 速度(px/s)×1000: 如 7 px/s → 7000
     int32 vX=5;
     int32 vY=6;
     int32 vZ=7;
+    // 服务器已应用的输入 seq (客户端预测回滚的确认号)
     uint32 lastSeq=8;
     uint64 lastClientTime=9;
     // 当前HP/最大HP: 随状态同步周期下发, 客户端无需依赖受伤通知即可获知真实HP
@@ -334,7 +341,7 @@ message ProtoCSMap3DNotifySleep
   string bedId=1;
   string userId=2;
   bool sleeping=3;
-  // 床的绝对坐标(客户端校准后用), 睡觉时玩家位置被服务器移到床上
+  // 玩家绝对坐标×1000
   int32 x=4;
   int32 y=5;
   int32 z=6;

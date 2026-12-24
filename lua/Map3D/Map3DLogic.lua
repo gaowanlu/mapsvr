@@ -10,12 +10,21 @@ local Map3DPhysics = require("Map3DPhysicsLogic")
 local NumericBigInt = require("NumericBigIntLogic")
 local AlgorithmRandom = require("AlgorithmRandomLogic")
 
--- 下发给客户端的坐标缩放: 本地坐标×1000 转为整数
+-- 下发给客户端的坐标缩放: 世界坐标×1000 转为整数
 local MAP_DATA_SCALE = 1000
 
 -- 下发给客户端的速度缩放: 本地速度(px/s)×1000 转为整数
 -- (直接 math.floor 原始速度会把 +0.4→0 / -0.4→-1, 正负量化不对称; 放大后误差 ≤0.001 px/s)
 local VEL_DATA_SCALE = 1000
+
+-- 输入向量量化放大倍数 (客户端 moveX/moveZ 为方向×1000, 模长≤1000)
+local INPUT_MOVE_SCALE = 1000
+-- 每个玩家待消费输入队列上限 (吸收 1s+ 网络抖动/瞬时卡顿突发; 防恶意客户端无限堆积)
+local MAX_INPUT_QUEUE = 32
+-- 模拟时间信用上限: 服务器每 tick 只增加 1 tick 的输入消费额度,
+-- 队列暂时为空时积累额度, 抖动突发到达时可用积压额度补追(最多一次补追4步),
+-- 保证长期平均移动速度不超过服务器 tick 限制 (防加速作弊)
+local MAX_INPUT_CREDIT = 4
 
 -- 构造新的3DMap对象
 ---@param mapId integer 地图ID
@@ -29,6 +38,7 @@ function Map3D.new(mapId)
         TICK_RATE = 20,
         DT_MS = 50,
         lastTickTimeMS = 0,
+        snapshotTimeMS = 0,
         durationAccumulator = 0,
         size = { x = 1000000, y = 1000000, z = 1000000 }
     }
@@ -107,14 +117,6 @@ function Map3D:GetFireCooldownMS()
     return 150
 end
 
--- 获取输入限频（单位：ms）: 同一玩家两条输入的最小间隔,
--- 防止恶意客户端按网络速率刷输入消息打满单线程 Other VM
--- (服务器每 tick 只用最新 dir, 丢弃过快输入不影响移动)
----@return integer
-function Map3D:GetInputRateLimitMS()
-    return 20
-end
-
 -- 获取单地图玩家数上限: 达到后拒绝新玩家进入
 -- (分离碰撞与状态广播均为 O(n²), 限制人数防止单地图资源耗尽)
 ---@return integer
@@ -135,7 +137,11 @@ end
 
 ---@return integer
 function Map3D:GetLastTickTimeMS()
-    return self:GetMapDbData().lastTickTimeMS
+    local t = self:GetMapDbData().snapshotTimeMS
+    if t ~= nil and t > 0 then
+        return t
+    end
+    return TimeMgr.GetMS()
 end
 
 ---@return Vec3i
@@ -202,8 +208,11 @@ function Map3D:OnTick()
     self.MapDbData.durationAccumulator = self.MapDbData.durationAccumulator + frameTime
 
     while self.MapDbData.durationAccumulator >= self.MapDbData.DT_MS do
-        self:FixedUpdate(timeMS)
+        -- 先扣除本 tick 时间: 追帧时给每个 tick 间隔 50ms 的独立模拟时间戳,
+        -- 避免固定步追帧多个 tick 共用同一 serverTime 导致客户端插值时间跨度为 0
         self.MapDbData.durationAccumulator = self.MapDbData.durationAccumulator - self.MapDbData.DT_MS
+        local tickTimeMS = math.floor(timeMS - self.MapDbData.durationAccumulator)
+        self:FixedUpdate(tickTimeMS)
     end
 end
 
@@ -321,6 +330,11 @@ function Map3D:PlayerJoinMap(userId)
         lastSeq = 0,
         lastClientTime = "0",
         dir = { x = 0, y = 0, z = 0 },
+        -- 输入队列: 按 seq 排队, 每个固定 tick 消费一条 (客户端预测回滚的确认依据)
+        inputQueue = {},
+        lastQueuedSeq = 0,
+        inputCredit = 0,
+        jumpRequested = false,
         speedRatio = 1000,
         -- 匹配客户端 7单位/秒
         maxSpeed = 7,
@@ -364,49 +378,67 @@ function Map3D:PlayerExitMap(userId)
     return false
 end
 
----@param userId     string  用户ID
----@param dirX       number  x方向
----@param dirY       number  y方向
----@param dirZ       number  z方向
----@param seq        integer 序列号
----@param clientTime string  客户端时间戳
-function Map3D:MapPlayerInput(userId, dirX, dirY, dirZ, seq, clientTime)
+---@param userId  string
+---@param message ProtoLua_ProtoCSReqMap3DInput
+function Map3D:MapPlayerInput(userId, message)
     local map3DPlayer = self.players[userId]
     if map3DPlayer == nil then return end
 
-    -- 输入限频: 同一玩家两条输入至少间隔 GetInputRateLimitMS() ms, 防止恶意客户端按网络速率刷输入消息
-    local now = TimeMgr.GetMS()
-    if map3DPlayer.lastInputMS ~= nil and now - map3DPlayer.lastInputMS < self:GetInputRateLimitMS() then
+    local seq = message.seq
+    if seq == nil then return end
+
+    -- 睡觉中玩家被冻结: 丢弃输入(包括上床通知到达客户端前在途的输入),
+    -- 醒来后客户端从当前位置重置预测并继续发送更高 seq 的新输入
+    if map3DPlayer.sleepBedId ~= nil then
         return
     end
-    map3DPlayer.lastInputMS = now
 
-    -- seq 接近 uint32 上限时回绕重置, 留出余量避免客户端用 max-1 永久冻结移动
-    if map3DPlayer.lastSeq >= avant.UINT32_MAX - 1024 then
-        map3DPlayer.lastSeq = 0
-    end
-
-    -- 允许跳跃的 seq 或者积压的 seq，防止丢包导致一直卡住
-    if seq <= map3DPlayer.lastSeq then
+    if seq <= map3DPlayer.lastQueuedSeq then
+        -- 重复/过期输入 (WebSocket 可靠有序, 这里防御异常客户端)
         return
     end
-    map3DPlayer.lastSeq = seq
 
-    local len = math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ)
-    if len > 0.0001 then
-        dirX = dirX / len
-        dirY = dirY / len
-        dirZ = dirZ / len
-    else
-        dirX = 0
-        dirY = 0
-        dirZ = 0
+    local x = (message.moveX or 0) / INPUT_MOVE_SCALE
+    local z = (message.moveZ or 0) / INPUT_MOVE_SCALE
+    local len = math.sqrt(x * x + z * z)
+    if len > 1 then
+        x = x / len
+        z = z / len
     end
 
-    map3DPlayer.dir.x = dirX
-    map3DPlayer.dir.y = dirY
-    map3DPlayer.dir.z = dirZ
-    map3DPlayer.lastClientTime = clientTime
+    local queue = map3DPlayer.inputQueue
+    if #queue >= MAX_INPUT_QUEUE then
+        -- 队列满: 丢弃最新输入 (后续 seq 仍递增, 客户端回滚平滑修正误差)
+        return
+    end
+
+    queue[#queue + 1] = {
+        seq = seq,
+        x = x,
+        z = z,
+        jump = message.jump == true,
+        clientTime = message.clientTime
+    }
+    map3DPlayer.lastQueuedSeq = seq
+end
+
+--- 每个固定 tick 消费一条输入命令 (确定性: 客户端一个预测 tick 对应服务器一个输入命令)
+---@param mapPlayer Map3DPlayerType
+---@return boolean 本 tick 是否有输入命令被应用
+function Map3D:ConsumePlayerInput(mapPlayer)
+    local queue = mapPlayer.inputQueue
+    if queue == nil or #queue == 0 then
+        return false
+    end
+
+    local cmd = table.remove(queue, 1)
+    mapPlayer.dir.x = cmd.x
+    mapPlayer.dir.z = cmd.z
+    mapPlayer.dir.y = 0
+    mapPlayer.jumpRequested = cmd.jump
+    mapPlayer.lastSeq = cmd.seq
+    mapPlayer.lastClientTime = cmd.clientTime
+    return true
 end
 
 --- 把玩家位置夹回世界范围: X/Z 夹回地图边界内(留身体半径余量), Y 不低于地面
@@ -534,28 +566,23 @@ function Map3D:RespawnPlayer(userId)
     mapPlayer.dir.y = 0
     mapPlayer.dir.z = 0
     mapPlayer.hp = mapPlayer.maxHp
+    -- 丢弃死亡前残留的输入队列, 避免重生瞬间执行旧方向输入。
+    -- 同时把已入队但被丢弃的 seq 直接 ack 掉, 让客户端回滚时不再重放这些旧输入;
+    -- 尚在网络途中(seq > lastQueuedSeq)的输入仍会被服务器接收并让客户端重放, 两端保持一致。
+    mapPlayer.inputQueue = {}
+    mapPlayer.jumpRequested = false
+    mapPlayer.inputCredit = 0
+    mapPlayer.lastSeq = math.max(mapPlayer.lastSeq or 0, mapPlayer.lastQueuedSeq or 0)
 
     -- 位置变了, 重插八叉树
     self:UpdatePlayerOctree(mapPlayer)
 end
 
----@param timeMS integer
-function Map3D:FixedUpdate(timeMS)
-    local MsgHandler = require("MsgHandlerLogic")
-    local PlayerMgr = require("PlayerMgrLogic")
-
-    for userId, mapPlayer in pairs(self.players) do
-        -- 睡觉中的玩家被服务器冻结: 不物理移动 (位置锁定在床上)
-        if mapPlayer.sleepBedId == nil then
-            self:PlayerPhysicsMove(mapPlayer)
-        end
-    end
-
-    -- 玩家间分离碰撞, 防止穿模重叠 (在子弹碰撞检测前, 保证用最新位置判定)
-    self:UpdatePlayerSeparation()
-
-    self:UpdateBullets()
-
+--- 构造高精度状态快照并广播给每个玩家 (20Hz)
+---@param snapshotTimeMS integer 本次快照的服务器时间戳 (ms)
+---@param MsgHandler table
+---@param PlayerMgr table
+function Map3D:BroadcastStateSnapshot(snapshotTimeMS, MsgHandler, PlayerMgr)
     for userId, mapPlayer in pairs(self.players) do
         local range = {
             x = mapPlayer.pos.x - 600,
@@ -577,13 +604,15 @@ function Map3D:FixedUpdate(timeMS)
             if pl ~= nil then
                 playersPayload[#playersPayload + 1] = {
                     userId = pl.userId,
-                    x = math.floor(pl.pos.x + 0.5),
-                    y = math.floor(pl.pos.y + 0.5),
-                    z = math.floor(pl.pos.z + 0.5),
+                    -- 绝对坐标×1000 (~0.001 世界单位精度)
+                    x = math.floor(pl.pos.x * MAP_DATA_SCALE + 0.5),
+                    y = math.floor(pl.pos.y * MAP_DATA_SCALE + 0.5),
+                    z = math.floor(pl.pos.z * MAP_DATA_SCALE + 0.5),
                     -- 速度×VEL_DATA_SCALE(1000)后四舍五入: 直接 floor 正负量化不对称, +0.5 取整对称
                     vX = math.floor(pl.v.x * VEL_DATA_SCALE + 0.5),
                     vY = math.floor(pl.v.y * VEL_DATA_SCALE + 0.5),
                     vZ = math.floor(pl.v.z * VEL_DATA_SCALE + 0.5),
+                    -- 已应用的最后一条输入 seq (客户端预测回滚确认号)
                     lastSeq = pl.lastSeq,
                     lastClientTime = pl.lastClientTime,
                     hp = pl.hp,
@@ -593,7 +622,10 @@ function Map3D:FixedUpdate(timeMS)
         end
 
         ---@type ProtoLua_ProtoCSMap3DNotifyStateData
-        local protoCSMap3DNotifyStateData = { serverTime = tostring(timeMS), players = playersPayload }
+        local protoCSMap3DNotifyStateData = {
+            serverTime = tostring(snapshotTimeMS),
+            players = playersPayload
+        }
 
         local loopPlayer = PlayerMgr.GetPlayerByUserId(userId)
         if loopPlayer ~= nil then
@@ -603,6 +635,39 @@ function Map3D:FixedUpdate(timeMS)
             )
         end
     end
+end
+
+---@param timeMS integer 本次固定 tick 的模拟时间戳 (ms)
+function Map3D:FixedUpdate(timeMS)
+    local MsgHandler = require("MsgHandlerLogic")
+    local PlayerMgr = require("PlayerMgrLogic")
+    self.MapDbData.snapshotTimeMS = timeMS
+
+    for _, mapPlayer in pairs(self.players) do
+        -- 睡觉中的玩家被服务器冻结: 不消费输入、不物理移动 (位置锁定在床上)
+        if mapPlayer.sleepBedId == nil then
+            -- 信用制消费: 每服务器 tick 获得 1 步额度, 队列抖动突发时可用积累额度补追;
+            -- 长期平均最多每 tick 1 步, 防加速作弊 (每 tick 最多补追 MAX_INPUT_CREDIT 步)
+            local credit = math.min(MAX_INPUT_CREDIT, (mapPlayer.inputCredit or 0) + 1)
+            local applied = 0
+            while credit >= 1 and applied < MAX_INPUT_CREDIT do
+                if not self:ConsumePlayerInput(mapPlayer) then
+                    break
+                end
+                credit = credit - 1
+                self:PlayerPhysicsMove(mapPlayer)
+                applied = applied + 1
+            end
+            mapPlayer.inputCredit = credit
+        end
+    end
+
+    -- 玩家间分离碰撞, 防止穿模重叠 (在子弹碰撞检测前, 保证用最新位置判定)
+    self:UpdatePlayerSeparation()
+
+    self:UpdateBullets()
+
+    self:BroadcastStateSnapshot(timeMS, MsgHandler, PlayerMgr)
 end
 
 return Map3D
