@@ -344,7 +344,11 @@ function Map3D:PlayerJoinMap(userId)
         maxHp = 200,
         -- 匹配客户端人物模型宽度
         bodyRadius = 1.0,
-        -- 记录地面Y，用于服务器的重力模拟
+        -- 玩家碰撞体高度(脚底到头顶), 与客户端 EYE_HEIGHT 一致
+        bodyHeight = 2.0,
+        -- 是否站在地面/盒顶上 (允许起跳、自动上台阶; 腾空时为 false)
+        onGround = true,
+        -- 记录出生地面Y (地图基准地面)
         groundY = spawnPoint.y
     }
 
@@ -459,6 +463,7 @@ function Map3D:PlayerPhysicsMove(mapPlayer)
 end
 
 --- 玩家与墙体/建筑的碰撞解析 (最小穿透轴, 服务器权威)
+--- XZ 与 Y 同时判定: 站上盒顶/楼顶后可从上方越过盒体; 身体与盒体相交时
 --- 每次把重叠按 X/Z 中穿透较浅的一轴完全移出, 保证玩家绝不进入墙体/建筑,
 --- 也不会从墙角滑穿到墙外; 贴墙时可平滑滑动。与客户端本地预测使用同一套盒数据。
 ---@param mapPlayer Map3DPlayerType
@@ -573,6 +578,7 @@ function Map3D:RespawnPlayer(userId)
     mapPlayer.jumpRequested = false
     mapPlayer.inputCredit = 0
     mapPlayer.lastSeq = math.max(mapPlayer.lastSeq or 0, mapPlayer.lastQueuedSeq or 0)
+    mapPlayer.onGround = true
 
     -- 位置变了, 重插八叉树
     self:UpdatePlayerOctree(mapPlayer)

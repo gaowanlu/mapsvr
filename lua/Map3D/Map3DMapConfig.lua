@@ -7,6 +7,12 @@
 -- 修改地图: 直接编辑下方 buildXxx() 内的盒布局, 或新增 mapId 条目。
 -- 此配置是服务器权威碰撞(玩家/子弹 vs 墙体)的唯一数据来源,
 -- 玩家进入地图时会原样下发给客户端, 客户端用它渲染地图并做本地移动预测。
+--
+-- 楼房/楼梯设计:
+--   * 每个盒都是完整立体 AABB: 玩家可以跳到盒顶/屋顶上并站立、行走 (走出边缘会下落),
+--     从下方跳跃会撞到盒底; 屋顶等平台把 collide 保持默认 true 即可站人
+--   * 楼梯可用多个逐级抬升的盒顶搭建: 相邻台阶高度差 <= 0.4 时玩家直接走上去,
+--     无需跳跃 (物理层自动上/下台阶); 建议踏步深度 >= 0.6 保证下台阶平滑
 
 ---@class Map3DBoxConfig
 ---@field x       number  中心X(相对地图中心)
@@ -16,7 +22,7 @@
 ---@field h       number  高(Y方向)
 ---@field d       number  深(Z方向)
 ---@field color   integer 颜色(0xRRGGBB)
----@field collide boolean 是否参与碰撞(默认true; 屋顶等装饰盒为false)
+---@field collide boolean 是否参与碰撞(默认true; 设为false则纯装饰、可穿过)
 
 ---@class Map3DBedConfig
 ---@field x     number  中心X(相对地图中心)
@@ -108,7 +114,8 @@ local function buildArena4()
         else
             wallV(T, B, R, h, t, color)
         end
-        if roof then addBox(x, h + 0.15, z, w + 1.6, 0.3, d + 1.6, M_ROOF, false) end
+        -- 屋顶板参与碰撞: 可作为可站立/可降落的楼顶平台 (盒顶高度 = h + 0.3)
+        if roof then addBox(x, h + 0.15, z, w + 1.6, 0.3, d + 1.6, M_ROOF) end
     end
 
     -- ---- 1. 边界围墙(可打，不可翻越) ----

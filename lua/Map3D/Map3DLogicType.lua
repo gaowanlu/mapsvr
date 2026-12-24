@@ -37,6 +37,8 @@
 ---@field accel          number            保留字段(未使用)
 ---@field friction       number            保留字段(未使用)
 ---@field bodyRadius     number            角色碰撞半径
+---@field bodyHeight     number            角色碰撞体高度 (脚底到头顶)
+---@field onGround       boolean           是否站在地面/盒顶上 (可起跳/自动上台阶)
 ---@field map3DOctree    Map3DOctree | nil 所在地图八叉树节点
 ---@field lastChatMS     integer | nil     上一次发送聊天消息的时间(ms), 用于限频
 ---@field lastShootMS    integer | nil     上一次射击的时间(ms), 用于开火限频

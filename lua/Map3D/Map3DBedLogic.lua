@@ -144,6 +144,7 @@ function Map3DBed.SleepPlayer(map, userId, bed)
     player.inputQueue = {}
     player.jumpRequested = false
     player.inputCredit = 0
+    player.onGround = false
     bed.sleeper = userId
 
     -- 位置变了, 重插八叉树 (保证状态广播/子弹查询仍能查到该玩家)
@@ -167,6 +168,7 @@ function Map3DBed.WakePlayer(map, userId)
     player.inputQueue = {}
     player.jumpRequested = false
     player.inputCredit = 0
+    player.onGround = false
     if bed ~= nil and bed.sleeper == userId then
         bed.sleeper = nil
     end
