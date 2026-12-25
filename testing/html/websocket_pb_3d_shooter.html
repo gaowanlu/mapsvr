@@ -2081,9 +2081,15 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             head.position.y = 2.0; head.castShadow = true;
             group.add(head);
             const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+            // 模型正面用 Three.js 标准约定: 本地 -Z (与相机/lookAt 一致), 右手边为本地 +X。
+            // 眼睛/鼻子在 -Z, 枪在 +X(右手)。远程渲染时 group.rotation.y = yaw,
+            // 本地 -Z 正好映射到前向 (-sin yaw, -cos yaw), +X 映射到右向量。
             const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), eyeMat);
-            e1.position.set(-0.12, 2.05, 0.3); group.add(e1);
+            e1.position.set(-0.12, 2.05, -0.3); group.add(e1);
             const e2 = e1.clone(); e2.position.x = 0.12; group.add(e2);
+            const nose = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8),
+                new THREE.MeshStandardMaterial({ color: 0xe8a878, roughness: 0.7 }));
+            nose.position.set(0, 2.02, -0.36); group.add(nose);
             const armMat = new THREE.MeshStandardMaterial({ color: isSelf ? 0x169970 : 0x2a7ad0, roughness: 0.6 });
             const larm = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.8, 4, 8), armMat);
             larm.position.set(-0.65, 1.2, 0); larm.castShadow = true; group.add(larm);
@@ -2094,6 +2100,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             const rleg = lleg.clone(); rleg.position.x = 0.22; group.add(rleg);
             const pgun = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.5),
                 new THREE.MeshStandardMaterial({ color: 0x222831, metalness: 0.6, roughness: 0.5 }));
+            // 枪在右手 (+X) 并朝正面 (-Z) 伸出; rotation.y = yaw 时 -Z 即世界前向
             pgun.position.set(0.5, 1.2, -0.25); group.add(pgun);
             const label = makeLabel(id || "");
             label.position.y = 2.6; group.add(label);
@@ -2501,8 +2508,9 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             if (key.s) { mx -= _f.x; mz -= _f.z; }
             if (key.a) { mx -= _r.x; mz -= _r.z; }
             if (key.d) { mx += _r.x; mz += _r.z; }
-            mx += stick.x * _r.x + stick.y * _f.x;
-            mz += stick.x * _r.z + stick.y * _f.z;
+            // 摇杆 screen Y 向下为正: 上推 stick.y<0 应前进, 故取 -stick.y * f (与 W 键一致)
+            mx += stick.x * _r.x - stick.y * _f.x;
+            mz += stick.x * _r.z - stick.y * _f.z;
             const len = Math.hypot(mx, mz);
             let dx = 0, dz = 0, mag = 0;
             if (len > 0) { dx = mx / len; dz = mz / len; mag = Math.min(len, 1); }
@@ -2586,7 +2594,13 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
         }
 
         function sampleInputCommand() {
-            const f = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+            // yaw 约定与 Godot 客户端一致: yaw=0 时面向世界 -Z, 前向 f = (-sin yaw, -cos yaw)。
+            // 相机与模型正面都用 Three 标准 -Z, 故两者 rotation.y 都直接取 yaw,
+            // -Z 才映射到 f(模型/相机 +X 同时映射到右向量 r)。
+            // 右向量 r = (cos yaw, -sin yaw)(面向 -Z 时右手边为 +X)。
+            // 注意: 前向必须取负号。取 (sin, cos) 会使 W 与视线反向, 且与 Godot 互看时
+            // 同一 yaw 值渲染出 180° 相反的朝向, 两个客户端永远背对背。
+            const f = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
             const r = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
             const mv = computeMove(f, r);
             const ix = Math.round(mv.dx * mv.mag * INPUT_SCALE);
@@ -2970,7 +2984,8 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                 const py = MM_HALF + (o.mesh.position.z - o.half.z) * MM_SCALE;
                 mmCtx.fillRect(px, py, o.half.x * 2 * MM_SCALE, o.half.z * 2 * MM_SCALE);
             }
-            // 本机（绿色 + 朝向）
+            // 本机（绿色 + 朝向）。画布 X→世界 +X, Y(向下)→世界 +Z, 前向为
+            // (-sin yaw, -cos yaw), 故朝向箭头取负值: yaw=0 时指向画布上方(-Z)。
             if (selfId) {
                 const sx = MM_HALF + localPos.x * MM_SCALE;
                 const sz = MM_HALF + localPos.z * MM_SCALE;
@@ -2978,15 +2993,21 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                 mmCtx.beginPath(); mmCtx.arc(sx, sz, 4, 0, Math.PI * 2); mmCtx.fill();
                 mmCtx.strokeStyle = "#6fe9b0"; mmCtx.lineWidth = 2;
                 mmCtx.beginPath(); mmCtx.moveTo(sx, sz);
-                mmCtx.lineTo(sx + Math.sin(yaw) * 11, sz + Math.cos(yaw) * 11); mmCtx.stroke();
+                mmCtx.lineTo(sx - Math.sin(yaw) * 11, sz - Math.cos(yaw) * 11); mmCtx.stroke();
             }
-            // 其他玩家（蓝色）
+            // 其他玩家（蓝色 + 朝向, 取最新快照 yaw, 与 3D 模型 group.rotation.y 同一约定）
             players.forEach((p, id) => {
                 if (id === selfId) return;
                 const px = MM_HALF + p.targetPos.x * MM_SCALE;
                 const pz = MM_HALF + p.targetPos.z * MM_SCALE;
                 mmCtx.fillStyle = "#3d9bff";
                 mmCtx.beginPath(); mmCtx.arc(px, pz, 3.5, 0, Math.PI * 2); mmCtx.fill();
+                const lastSnap = p.snapshots && p.snapshots[p.snapshots.length - 1];
+                if (lastSnap && lastSnap.yaw !== undefined) {
+                    mmCtx.strokeStyle = "#3d9bff"; mmCtx.lineWidth = 2;
+                    mmCtx.beginPath(); mmCtx.moveTo(px, pz);
+                    mmCtx.lineTo(px - Math.sin(lastSnap.yaw) * 9, pz - Math.cos(lastSnap.yaw) * 9); mmCtx.stroke();
+                }
             });
             // 边界
             mmCtx.strokeStyle = "rgba(111,233,176,.4)";
@@ -3043,6 +3064,8 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                     onGround = pred.onGround === true;
                     camera.position.set(localPos.x, localPos.y + EYE_HEIGHT, localPos.z);
                     camera.rotation.order = "YXZ";
+                    // Three 相机默认朝 -Z: rotation.y = yaw 时视线 = (-sin yaw, -cos yaw),
+                    // 与 W 移动方向及远程模型朝向一致
                     camera.rotation.y = yaw;
                     camera.rotation.x = pitch;
                     torch.position.copy(camera.position);
@@ -3070,7 +3093,8 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
                         p.group.position.copy(_remotePos);
                         collide(p.group.position, p.targetPos.y);
                     }
-                    // 朝向直接使用服务器同步的 yaw (按快照插值), 不依赖移动方向
+                    // 模型正面为本地 -Z: rotation.y = yaw 时 -Z 指向前向 (-sin yaw, -cos yaw),
+                    // 与 Godot 客户端的 rotation.y = yaw 同一约定, 互看时朝向一致。
                     p.group.rotation.y = evalRemoteYaw(p, renderTime);
                     // 墙体遮挡：视线被建筑挡住时隐藏敌人，防止“隔墙透视”
                     _occ.subVectors(p.group.position, camera.position);

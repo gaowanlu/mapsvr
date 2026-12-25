@@ -32,7 +32,7 @@
 ---@field inputCredit    number            输入消费时间信用 (每tick+1, 消费1条-1, 上限4)
 ---@field jumpRequested  boolean           当前 tick 输入命令携带的跳跃请求
 ---@field dir            Vec3f             移动向量 (模长≤1 含模拟量, y恒0)
----@field yaw            number            角色水平朝向角(弧度, 0=+Z, 归一化到[-π,π))
+---@field yaw            number            角色水平朝向角(弧度, 0=-Z, 前向=(-sin yaw, -cos yaw), 归一化到[-π,π))
 ---@field pitch          number            角色俯仰角(弧度, 范围[-π/2,π/2])
 ---@field speedRatio     number            速度放大比例
 ---@field maxSpeed       number            最大移动速度 px/s
