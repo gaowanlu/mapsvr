@@ -12,7 +12,7 @@ Protobuf messages over TCP / UDP / WebSocket.
 - `src/app/lua_plugin.cpp` / `.h` — the C++↔Lua bridge. Protocol `Cmd` → message registration
   happens here via `REGISTER_MSG(...)`.
 - `protocol/*.proto` — the single source of truth for all messages.
-- `lua/` — all game logic (89 files). `lua/Init.lua` sets `package.path` for each subdirectory and
+- `lua/` — all game logic (101 files). `lua/Init.lua` sets `package.path` for each subdirectory and
   is the entry point; it requires `Main.lua`, which drives `MapSvr.lua`.
 - `dbsvrgo/` — Go database service (PostgreSQL via `lib/pq`). All DB operations live here.
 - `config/main.ini` + `config/ipc.json` — server config (app_id, ip, port, worker_cnt,
@@ -74,6 +74,35 @@ Copy scripts (don't hand-edit `thirdparty/avant`): `copy_mapsvr2avant.sh` (proto
 `testing/` is a TypeScript UDP/TCP/WebSocket protocol debug client:
 `npm install` → `npm run proto_gen` (ts-proto) → `npm run build` (tsc), then run
 `node testing_client.js` from `dist/`.
+
+## Lua static checks (EmmyLua)
+
+Verify Lua errors/warnings headlessly with `tools/emmy_diag.py` (Python 3, stdlib only):
+
+```bash
+make proto                 # only if lua/ProtoLua/*.lua are missing (generated, gitignored)
+python3 tools/emmy_diag.py          # all diagnostics, grouped by file
+python3 tools/emmy_diag.py --no-hints  # Error/Warning only
+```
+
+- It locates the `emmylua_ls` binary bundled with the VSCode EmmyLua extension
+  (`~/.vscode/extensions/tangzx.emmylua-*/server/emmylua_ls`, highest version wins;
+  override with the `EMMYLUA_LS` env var) and drives it over stdio LSP with the
+  repo root as workspace, collecting `textDocument/publishDiagnostics` for every
+  `lua/**/*.lua` file. Exit code: **1 if any Error (severity 1) or Warning (2),
+  0 if only Hints (4) or clean**.
+- VSCode's Problems panel is the interactive view but is **not persisted to disk**:
+  `~/.local/share/emmylua_ls/logs/<workspace>.log` only records INFO-level
+  startup/config (`diagnostics.enable: true`, `diagnosticInterval: 500` from
+  `.emmyrc.json`, which only sets `workspace.ignoreDir`). Do not rely on that log
+  for diagnostics; re-run the script (or open VSCode) instead.
+- Hints are mostly `unused` (unused parameters/`self`, fix by prefixing `_` or
+  changing `:` to `.`) and do not block; `Error`/`Warning` (e.g. `syntax-error`,
+  `undefined-field`, `missing-fields`) do. A single syntax error can cascade into
+  spurious `missing-fields`/`undefined-field` warnings in the same table — fix the
+  syntax first and re-run.
+- Do not kill the `emmylua_ls` process owned by a running VSCode window; the
+  script spawns its own instance.
 
 ## Pointers
 
