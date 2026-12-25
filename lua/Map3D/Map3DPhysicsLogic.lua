@@ -20,6 +20,8 @@
 --   * 跳跃: jumpRequested 由本 tick 消费的输入命令携带 (起跳初速度 17, 重力 28),
 --     仅在地面/支撑面上且未上升时可起跳
 --   * 墙体碰撞: 水平方向按最小穿透轴完全移出, 防止穿墙/滑穿墙角
+--   * 边界围墙(boundary): 脚底高于墙顶时仅钳制朝地图中心外侧的一面, 墙顶可站立、
+--     内侧可走下, 但中心不得越过外侧面 (堵住跳上墙顶/越过墙顶后落到墙外)
 --   * 玩家分离: XZ 平面推开一半重叠量, 双方重新夹回世界范围并做一次墙体碰撞
 --   * 睡觉玩家由调用方 (FixedUpdate) 通过 sleepBedId 守卫, 本模块不感知睡眠状态
 
@@ -72,6 +74,29 @@ local function CanStandAt(map, x, z, feetY, r, bodyHeight)
     return true
 end
 
+--- 边界围墙外侧钳制: 脚底已高于墙顶(站上墙顶或跳跃越过墙顶)时, 把角色中心
+--- 夹回墙体实际投影(hw/hd, 不含身体半径扩张), 且只钳制朝地图中心外侧的那一面:
+--- 墙顶可站立、向地图内部走下仍不受限, 但向外侧移动/跳跃时中心不得越过外侧面。
+--- 仅在按身体半径扩张后仍与墙体 XZ 投影重叠时生效, 不把已在墙外的角色瞬移回墙内。
+---@param map Map3D
+---@param pos Vec3f
+---@param b Map3DCollideBoxType
+local function ClampBoundaryOuterSide(map, pos, b)
+    local size = map:GetSize()
+    local centerX = size.x / 2
+    local centerZ = size.z / 2
+    if b.x < centerX - COLLIDE_EPS then -- 墙在地图中心西侧, 外侧为 -X
+        if pos.x < b.x - b.hw then pos.x = b.x - b.hw end
+    elseif b.x > centerX + COLLIDE_EPS then -- 东侧, 外侧为 +X
+        if pos.x > b.x + b.hw then pos.x = b.x + b.hw end
+    end
+    if b.z < centerZ - COLLIDE_EPS then -- 北侧, 外侧为 -Z
+        if pos.z < b.z - b.hd then pos.z = b.z - b.hd end
+    elseif b.z > centerZ + COLLIDE_EPS then -- 南侧, 外侧为 +Z
+        if pos.z > b.z + b.hd then pos.z = b.z + b.hd end
+    end
+end
+
 --- 水平碰撞解析 (含可选自动上台阶)
 --- 每次把重叠按 X/Z 中穿透较浅的一轴完全移出; 若满足上台阶条件则抬升脚底到盒顶,
 --- 避免被低矮台阶/楼梯挡住。与客户端本地预测使用同一套顺序与判定。
@@ -107,6 +132,11 @@ local function ResolveHorizontal(map, mapPlayer, allowStepUp)
                     pos.z = pos.z + (dz > 0 and pz or -pz)
                 end
             end
+        elseif b.boundary == true and OverlapsXZ(pos.x, pos.z, r, b)
+            and pos.y >= GetBoxTop(b) - COLLIDE_EPS then
+            -- 脚底已高于墙顶(站墙顶/越过墙顶): 仅钳制外侧面, 堵住从墙顶向外走出、
+            -- 以及跳跃中脚底越过墙顶后向外漂移落到墙外侧的逃逸通道
+            ClampBoundaryOuterSide(map, pos, b)
         end
     end
 end

@@ -301,6 +301,9 @@ message ProtoMap3DBoxData
   int32 d=6;
   uint32 color=7;
   bool collide=8;
+  // 地图边界围墙: 脚底高于其墙顶时, 角色中心不得越过墙的外侧面
+  // (墙顶仍可站立, 内侧可正常走下; 与服务器 Map3DPhysics 判定一致)
+  bool boundary=9;
 }
 
 // Map3D地图墙体/建筑配置下发(玩家进入地图时发送)

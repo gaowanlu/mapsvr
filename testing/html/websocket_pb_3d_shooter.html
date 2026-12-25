@@ -1261,7 +1261,7 @@ message ProtoCSMap3DNotifyHitPlayer{ string bulletId=1; string targetId=2; int32
 message ProtoCSMap3DNotifyPlayerHurt{ string targetId=1; int32 hp=2; int32 maxHp=3; int32 damage=4; int32 x=5; int32 y=6; int32 z=7; }
 message ProtoCSReqMap3DPing{ uint64 clientTime=1; }
 message ProtoCSResMap3DPong{ uint64 clientTime=1; uint64 serverTime=2; }
-message ProtoMap3DBoxData{ int32 x=1; int32 y=2; int32 z=3; int32 w=4; int32 h=5; int32 d=6; uint32 color=7; bool collide=8; }
+message ProtoMap3DBoxData{ int32 x=1; int32 y=2; int32 z=3; int32 w=4; int32 h=5; int32 d=6; uint32 color=7; bool collide=8; bool boundary=9; }
 message ProtoMap3DBedData{ string bedId=1; int32 x=2; int32 y=3; int32 z=4; int32 w=5; int32 h=6; int32 d=7; int32 rotY=8; uint32 color=9; }
 message ProtoCSMap3DNotifyMapData{ uint32 mapId=1; string name=2; int32 groundY=3; repeated ProtoMap3DBoxData boxes=4; int32 centerX=5; int32 centerZ=6; repeated ProtoMap3DBedData beds=7; }
 message ProtoCSReqMap3DSleep{ string bedId=1; bool sleep=2; }
@@ -1936,7 +1936,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
         let mapMeshes = [];                   // 地图网格(重建地图时清理)
         let mapName = "";
 
-        function addBox(x, yRel, z, w, h, d, color, collide = true) {
+        function addBox(x, yRel, z, w, h, d, color, collide = true, boundary = false) {
             const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
                 new THREE.MeshStandardMaterial({ color, roughness: 0.82, metalness: 0.05 }));
             m.position.set(x, GROUND_Y + yRel, z);
@@ -1944,7 +1944,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             scene.add(m);
             mapMeshes.push(m);
             if (collide) {
-                obstacles.push({ mesh: m, half: new THREE.Vector3(w / 2, h / 2, d / 2) });
+                obstacles.push({ mesh: m, half: new THREE.Vector3(w / 2, h / 2, d / 2), boundary: boundary === true });
                 obstacleMeshes.push(m);
             }
             return m;
@@ -1972,7 +1972,7 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             for (const b of data.boxes) {
                 addBox(b.x / MAP_DATA_SCALE, b.y / MAP_DATA_SCALE, b.z / MAP_DATA_SCALE,
                     b.w / MAP_DATA_SCALE, b.h / MAP_DATA_SCALE, b.d / MAP_DATA_SCALE,
-                    b.color, b.collide);
+                    b.color, b.collide, b.boundary);
             }
 
             // 床 (可上床睡觉, 服务器权威占用)
@@ -2412,11 +2412,25 @@ message ProtoCSMap3DNotifyChat{ string senderId=1; string msg=2; }
             }
             return true;
         }
+        // 边界围墙外侧钳制 (与服务器 ClampBoundaryOuterSide 一致): 本地坐标原点即地图中心,
+        // 墙在中心西/北侧时外侧为 -X/-Z, 在东/南侧时外侧为 +X/+Z
+        function clampBoundaryOuterSide(pos, o) {
+            const cx = o.mesh.position.x, cz = o.mesh.position.z;
+            if (cx < -COLLIDE_EPS && pos.x < cx - o.half.x) pos.x = cx - o.half.x;
+            else if (cx > COLLIDE_EPS && pos.x > cx + o.half.x) pos.x = cx + o.half.x;
+            if (cz < -COLLIDE_EPS && pos.z < cz - o.half.z) pos.z = cz - o.half.z;
+            else if (cz > COLLIDE_EPS && pos.z > cz + o.half.z) pos.z = cz + o.half.z;
+        }
         function resolveHorizontal(pos, r, allowStepUp, st, feetYOverride) {
             const canStepUp = allowStepUp && st && st.onGround === true && st.vy <= 0;
             for (const o of obstacles) {
                 const feetY = feetYOverride === undefined ? pos.y : feetYOverride;
-                if (!overlapsXZ(pos.x, pos.z, o, r) || !overlapsBodyVertical(feetY, o)) continue;
+                if (!overlapsXZ(pos.x, pos.z, o, r)) continue;
+                if (!overlapsBodyVertical(feetY, o)) {
+                    // 脚底已高于墙顶(站墙顶/越过墙顶): 仅钳制边界围墙外侧面, 内侧可走下
+                    if (o.boundary && feetY >= boxTop(o) - COLLIDE_EPS) clampBoundaryOuterSide(pos, o);
+                    continue;
+                }
                 const top = boxTop(o);
                 const stepDelta = top - feetY;
                 if (canStepUp && stepDelta > COLLIDE_EPS && stepDelta <= MAX_STEP_HEIGHT + COLLIDE_EPS &&

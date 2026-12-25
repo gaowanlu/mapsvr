@@ -95,3 +95,4 @@
 ---@field hw number 半宽(X)
 ---@field hh number 半高(Y)
 ---@field hd number 半深(Z)
+---@field boundary boolean | nil 是否为地图边界围墙 (脚底高于墙顶时不得越过外侧面)

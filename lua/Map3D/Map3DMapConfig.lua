@@ -23,6 +23,7 @@
 ---@field d       number  深(Z方向)
 ---@field color   integer 颜色(0xRRGGBB)
 ---@field collide boolean 是否参与碰撞(默认true; 设为false则纯装饰、可穿过)
+---@field boundary boolean | nil 是否为地图边界围墙(仅围墙设true: 墙顶可站立, 但脚底高于墙顶时不得越过墙的外侧面)
 
 ---@class Map3DBedConfig
 ---@field x     number  中心X(相对地图中心)
@@ -65,16 +66,19 @@ local function buildArena4()
     ---@param d       number        深
     ---@param color   integer       颜色
     ---@param collide boolean | nil 是否参与碰撞(默认true)
-    local function addBox(x, yRel, z, w, h, d, color, collide)
-        boxes[#boxes + 1] = { x = x, y = yRel, z = z, w = w, h = h, d = d, color = color, collide = collide ~= false }
+    local function addBox(x, yRel, z, w, h, d, color, collide, boundary)
+        boxes[#boxes + 1] = {
+            x = x, y = yRel, z = z, w = w, h = h, d = d, color = color, collide = collide ~= false,
+            boundary = boundary == true
+        }
     end
 
-    -- 水平墙(沿X) / 垂直墙(沿Z)，t 为厚度
-    local function wallH(x1, x2, z, h, t, color)
-        addBox((x1 + x2) / 2, h / 2, z, math.abs(x2 - x1), h, t, color)
+    -- 水平墙(沿X) / 垂直墙(沿Z)，t 为厚度; boundary=true 仅用于地图边界围墙
+    local function wallH(x1, x2, z, h, t, color, boundary)
+        addBox((x1 + x2) / 2, h / 2, z, math.abs(x2 - x1), h, t, color, true, boundary)
     end
-    local function wallV(z1, z2, x, h, t, color)
-        addBox(x, h / 2, (z1 + z2) / 2, t, h, math.abs(z2 - z1), color)
+    local function wallV(z1, z2, x, h, t, color, boundary)
+        addBox(x, h / 2, (z1 + z2) / 2, t, h, math.abs(z2 - z1), color, true, boundary)
     end
 
     -- 带门洞的水平/垂直墙：以 (gx,gz) 为中心留 gap 宽的门洞
@@ -120,10 +124,10 @@ local function buildArena4()
 
     -- ---- 1. 边界围墙(可打，不可翻越) ----
     local WALL_H = 4.5
-    wallH(-58, 58, -58, WALL_H, 1.0, M_WALL) -- 北
-    wallH(-58, 58, 58, WALL_H, 1.0, M_WALL) -- 南
-    wallV(-58, 58, -58, WALL_H, 1.0, M_WALL) -- 西
-    wallV(-58, 58, 58, WALL_H, 1.0, M_WALL) -- 东
+    wallH(-58, 58, -58, WALL_H, 1.0, M_WALL, true) -- 北
+    wallH(-58, 58, 58, WALL_H, 1.0, M_WALL, true) -- 南
+    wallV(-58, 58, -58, WALL_H, 1.0, M_WALL, true) -- 西
+    wallV(-58, 58, 58, WALL_H, 1.0, M_WALL, true) -- 东
 
     -- ---- 2. 四个象限建筑(朝向中心广场开门) ----
     building(-32, -30, 26, 24, 4.2, M_WALL, true, { e = true, s = true }) -- A 西北

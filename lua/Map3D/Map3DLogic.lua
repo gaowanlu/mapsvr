@@ -114,7 +114,8 @@ function Map3D.new(mapId)
                     z = box.z + centerZ,
                     hw = box.w / 2,
                     hh = box.h / 2,
-                    hd = box.d / 2
+                    hd = box.d / 2,
+                    boundary = box.boundary == true
                 }
             end
         end
@@ -203,7 +204,8 @@ function Map3D:GetMapDataPayload()
             h = math.floor(b.h * MAP_DATA_SCALE + 0.5),
             d = math.floor(b.d * MAP_DATA_SCALE + 0.5),
             color = b.color,
-            collide = b.collide ~= false
+            collide = b.collide ~= false,
+            boundary = b.boundary == true
         }
     end
 
