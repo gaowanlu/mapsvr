@@ -2,6 +2,9 @@
 
 JavaScript、TypeScript UDP、TCP、WebSocket 协议调试。
 
+3D 游戏客户端调试统一使用 Godot 客户端 `mapclient`（独立工程，不在本仓库）；
+本目录仅用于协议层调试，不再提供 HTML 3D 客户端。
+
 ## QuickStart
 
 ```bash

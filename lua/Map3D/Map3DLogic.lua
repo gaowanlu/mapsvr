@@ -375,8 +375,9 @@ function Map3D:PlayerJoinMap(userId)
         friction = 1.0,
         hp = 200,
         maxHp = 200,
-        -- 匹配客户端人物模型宽度
-        bodyRadius = 1.0,
+        -- 匹配 Godot 客户端 mapclient 的人物模型外廓;
+        -- 服务器与客户端的 PLAYER_RADIUS / bodyRadius 须一致, 保证本地预测确定性
+        bodyRadius = 0.8,
         -- 玩家碰撞体高度(脚底到头顶), 与客户端 EYE_HEIGHT 一致
         bodyHeight = 2.0,
         -- 是否站在地面/盒顶上 (允许起跳、自动上台阶; 腾空时为 false)

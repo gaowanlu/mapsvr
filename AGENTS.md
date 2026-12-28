@@ -75,6 +75,11 @@ Copy scripts (don't hand-edit `thirdparty/avant`): `copy_mapsvr2avant.sh` (proto
 `npm install` → `npm run proto_gen` (ts-proto) → `npm run build` (tsc), then run
 `node testing_client.js` from `dist/`.
 
+The 3D game client for debugging is the Godot client `mapclient` (a separate
+project, not in this repo). Do not reintroduce a browser/HTML 3D client;
+server physics constants and collision radii must match `mapclient`'s local
+prediction.
+
 ## Lua static checks (EmmyLua)
 
 Verify Lua errors/warnings headlessly with `tools/emmy_diag.py` (Python 3, stdlib only):

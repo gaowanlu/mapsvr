@@ -29,7 +29,7 @@ local Map3DOctree = require("Map3DOctreeLogic")
 
 local Map3DPhysics = {}
 
--- 物理常量: 必须与客户端本地预测 (testing/html/websocket_pb_3d_shooter.html) 完全一致
+-- 物理常量: 必须与 Godot 客户端 mapclient 的本地预测完全一致
 local GRAVITY = 28
 -- 起跳初速度: 17 可跳上 4.5 高的建筑屋顶 (离散积分最高点 ≈ 4.74),
 -- 同时跳不上 7 高的哨塔 (需借助楼梯/台阶)
