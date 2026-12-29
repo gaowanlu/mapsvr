@@ -627,8 +627,8 @@ end
 
 --- 构造高精度状态快照并广播给每个玩家 (20Hz)
 ---@param snapshotTimeMS integer 本次快照的服务器时间戳 (ms)
----@param MsgHandler table
----@param PlayerMgr table
+---@param MsgHandler     table
+---@param PlayerMgr      table
 function Map3D:BroadcastStateSnapshot(snapshotTimeMS, MsgHandler, PlayerMgr)
     for userId, mapPlayer in pairs(self.players) do
         local range = {
@@ -672,10 +672,7 @@ function Map3D:BroadcastStateSnapshot(snapshotTimeMS, MsgHandler, PlayerMgr)
         end
 
         ---@type ProtoLua_ProtoCSMap3DNotifyStateData
-        local protoCSMap3DNotifyStateData = {
-            serverTime = tostring(snapshotTimeMS),
-            players = playersPayload
-        }
+        local protoCSMap3DNotifyStateData = { serverTime = tostring(snapshotTimeMS), players = playersPayload }
 
         local loopPlayer = PlayerMgr.GetPlayerByUserId(userId)
         if loopPlayer ~= nil then

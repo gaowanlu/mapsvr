@@ -1,7 +1,8 @@
 -- Map3D 地图墙体/建筑配置
 --
 -- 坐标系(地图本地坐标, 与客户端渲染基准一致):
---   x/z : 相对地图中心(即出生点)
+--   x/z : 相对地图中心(即出生点); 本图约定 -Z 为北(天安门方向), +Z 为南(正阳门方向),
+--         +X 为东(国家博物馆), -X 为西(人民大会堂)
 --   y   : 相对地面(0 = 地面)
 --
 -- 修改地图: 直接编辑下方 buildXxx() 内的盒布局, 或新增 mapId 条目。
@@ -15,14 +16,14 @@
 --     无需跳跃 (物理层自动上/下台阶); 建议踏步深度 >= 0.6 保证下台阶平滑
 
 ---@class Map3DBoxConfig
----@field x       number  中心X(相对地图中心)
----@field y       number  中心Y(相对地面)
----@field z       number  中心Z(相对地图中心)
----@field w       number  宽(X方向)
----@field h       number  高(Y方向)
----@field d       number  深(Z方向)
----@field color   integer 颜色(0xRRGGBB)
----@field collide boolean 是否参与碰撞(默认true; 设为false则纯装饰、可穿过)
+---@field x        number        中心X(相对地图中心)
+---@field y        number        中心Y(相对地面)
+---@field z        number        中心Z(相对地图中心)
+---@field w        number        宽(X方向)
+---@field h        number        高(Y方向)
+---@field d        number        深(Z方向)
+---@field color    integer       颜色(0xRRGGBB)
+---@field collide  boolean       是否参与碰撞(默认true; 设为false则纯装饰、可穿过)
 ---@field boundary boolean | nil 是否为地图边界围墙(仅围墙设true: 墙顶可站立, 但脚底高于墙顶时不得越过墙的外侧面)
 
 ---@class Map3DBedConfig
@@ -41,39 +42,59 @@
 local Map3DMapConfig = {}
 
 -- 颜色定义
-local M_WALL = 0x3b4f68   -- 主墙体 钢蓝
-local M_COVER = 0x2e4257  -- 过道掩体 深蓝灰
-local M_CRATE = 0x6b5538  -- 木箱 棕
-local M_CRATE2 = 0x4f6473 -- 集装箱 灰蓝
-local M_TOWER = 0x35455c  -- 哨塔
--- 瓦房配色: 白墙 + 青瓦 + 深脊
-local M_HOUSE_WALL = 0xd9d2c0 -- 瓦房白墙 米白
-local M_HOUSE_WALL2 = 0xc9c0aa -- 瓦房次白墙 浅米黄
-local M_TILE = 0x3e6b6e       -- 青瓦 主坡面
-local M_TILE2 = 0x35585a     -- 青瓦 次坡面(逐层略深, 强化叠瓦层次)
-local M_RIDGE = 0x2b3a3a     -- 屋脊(顶层) 深青灰
-local M_EAVE = 0x8a6f4d      -- 檐口木枋 暖木色
+local C_RED_WALL = 0x9e2f27    -- 城楼红墙 朱红
+local C_RED_DARK = 0x7c241f    -- 城门暗部 / 门扇
+local C_GOLD_TILE = 0xd9a520   -- 琉璃黄瓦 主色
+local C_GOLD_TILE2 = 0xc79218  -- 琉璃黄瓦 次色
+local C_GOLD_RIDGE = 0xb07a12  -- 黄色屋脊
+local C_MARBLE = 0xe0dcd2      -- 汉白玉 / 白石
+local C_STONE = 0xcfc9bd       -- 广场铺装 浅石色
+local C_STONE_DARK = 0xb8b2a5  -- 建筑基座 / 石阶 深石色
+local C_GRANITE = 0xd5d0c5     -- 纪念堂 / 碑体 灰白花岗岩
+local C_GREY_WALL = 0x8f8d86   -- 博物馆 / 大会堂 屋顶灰
+local C_GREY_TILE = 0x5b6168   -- 正阳门 青灰瓦
+local C_GREY_TILE2 = 0x474d55  -- 青灰瓦 次色
+local C_GREY_RIDGE = 0x353a40  -- 青灰屋脊
+local C_ASPHALT = 0x464a51     -- 沥青路面
+local C_LANE_WHITE = 0xe6e6e0  -- 白色标线
+local C_LANE_YELLOW = 0xd8bf4a -- 黄色标线
+local C_GRASS = 0x4e7a46       -- 绿化带
+local C_TRUNK = 0x5a4632       -- 树干
+local C_LEAF = 0x2f6b3a        -- 树冠
+local C_WATER = 0x3f7f9e       -- 金水河
+local C_COLUMN = 0xd9d2c2      -- 浅色石柱
+local C_WINDOW = 0x2b3038      -- 深色门窗
+local C_BED = 0x7a5c3e         -- 床 暖棕
 
 -- ============================================================
--- 地图4: 工业战区 ARENA-4（固定布局，出生点(0,0)保持开阔）
--- 构成: 边界围墙 + 四个象限瓦房(白墙青瓦、带门洞) + 过道掩体墙
---       + 四角哨塔 + 中央广场掩体 + 散落集装箱
+-- 地图4: 天安门广场复刻（固定布局，出生点(0,0)位于广场中央开阔区）
+-- 布局(北 -> 南): 天安门城楼/金水桥/华表 -> 长安街 -> 国旗杆 ->
+--   人民英雄纪念碑 -> 毛主席纪念堂 -> 正阳门城楼/箭楼
+-- 两侧: 西侧人民大会堂, 东侧中国国家博物馆, 中间为广场铺装与绿化带
 -- ============================================================
-local function buildArena4()
+local function buildTiananmenSquare()
     ---@type table<integer, Map3DBoxConfig>
     local boxes = {}
 
-    ---@param x       number        中心X
-    ---@param yRel    number        中心Y(相对地面)
-    ---@param z       number        中心Z
-    ---@param w       number        宽
-    ---@param h       number        高
-    ---@param d       number        深
-    ---@param color   integer       颜色
-    ---@param collide boolean | nil 是否参与碰撞(默认true)
+    ---@param x        number        中心X
+    ---@param yRel     number        中心Y(相对地面)
+    ---@param z        number        中心Z
+    ---@param w        number        宽
+    ---@param h        number        高
+    ---@param d        number        深
+    ---@param color    integer       颜色
+    ---@param collide  boolean | nil 是否参与碰撞(默认true)
+    ---@param boundary boolean | nil 是否边界围墙
     local function addBox(x, yRel, z, w, h, d, color, collide, boundary)
         boxes[#boxes + 1] = {
-            x = x, y = yRel, z = z, w = w, h = h, d = d, color = color, collide = collide ~= false,
+            x = x,
+            y = yRel,
+            z = z,
+            w = w,
+            h = h,
+            d = d,
+            color = color,
+            collide = collide ~= false,
             boundary = boundary == true
         }
     end
@@ -86,17 +107,10 @@ local function buildArena4()
         addBox(x, h / 2, (z1 + z2) / 2, t, h, math.abs(z2 - z1), color, true, boundary)
     end
 
-    -- 带门洞的垂直墙：以 gz 为中心留 gap 宽的门洞
-    local function wallVGap(z1, z2, x, gz, gap, h, t, color)
-        local a, b = gz - gap / 2, gz + gap / 2
-        if z1 < a then wallV(z1, a, x, h, t, color) end
-        if b < z2 then wallV(b, z2, x, h, t, color) end
-    end
-
     -- 带窗洞/门洞的墙: openings = { {c=中心(沿墙轴), w=宽, y1=洞底高, y2=洞顶高}, ... }
     --   洞之间的墙段整高; 窗洞上下补窗台(y1以下)/窗楣(y2以上), 门洞 y1=0 且 y2=h 故全通
     local function wallHOpen(x1, x2, z, h, t, color, openings)
-        table.sort(openings, function(a, b) return a.c < b.c end)
+        table.sort(openings, function (a, b) return a.c < b.c end)
         local cursor = x1
         for _, op in ipairs(openings) do
             local a, b = op.c - op.w / 2, op.c + op.w / 2
@@ -108,7 +122,7 @@ local function buildArena4()
         if cursor < x2 then wallH(cursor, x2, z, h, t, color) end
     end
     local function wallVOpen(z1, z2, x, h, t, color, openings)
-        table.sort(openings, function(a, b) return a.c < b.c end)
+        table.sort(openings, function (a, b) return a.c < b.c end)
         local cursor = z1
         for _, op in ipairs(openings) do
             local a, b = op.c - op.w / 2, op.c + op.w / 2
@@ -120,198 +134,323 @@ local function buildArena4()
         if cursor < z2 then wallV(cursor, z2, x, h, t, color) end
     end
 
-    -- 在 [x1,x2]×[z1,z2] 矩形内挖井: 把水平盒按井的边界拆成周围的条带盒
-    -- (与 wallHOpen 同思路: 盒是实心 AABB, 无减法, 井口只能靠分段拼出)
-    --   * 盒底/高/颜色不变, 仅 XZ 按 x1,x2,z1,z2 切分; 井外部分原样保留
-    local function addBoxWithWell(cx, cy, cz, bw, bh, bd, color, well)
-        local function seg(xa, xb, za, zb)
-            if xb - xa > 0 and zb - za > 0 then
-                addBox((xa + xb) / 2, cy, (za + zb) / 2, xb - xa, bh, zb - za, color)
-            end
-        end
-        local X0, X1 = cx - bw / 2, cx + bw / 2
-        local Z0, Z1 = cz - bd / 2, cz + bd / 2
-        if well == nil then
-            seg(X0, X1, Z0, Z1)
-            return
-        end
-        -- 井与盒不相交则整盒保留
-        if well.x2 <= X0 or well.x1 >= X1 or well.z2 <= Z0 or well.z1 >= Z1 then
-            seg(X0, X1, Z0, Z1)
-            return
-        end
-        local wx1 = math.max(well.x1, X0)
-        local wx2 = math.min(well.x2, X1)
-        local wz1 = math.max(well.z1, Z0)
-        local wz2 = math.min(well.z2, Z1)
-        seg(X0, wx1, Z0, Z1) -- 井以西
-        seg(wx2, X1, Z0, Z1) -- 井以东
-        seg(wx1, wx2, Z0, wz1) -- 井以北
-        seg(wx1, wx2, wz2, Z1) -- 井以南
-    end
-
-    -- 瓦房屋顶: 青瓦坡顶用逐级收缩的台阶盒叠出四坡顶(庑殿式)
-    --   * 墙顶先铺悬挑檐口木枋(外扩1.2), 再逐层收缩4.0叠瓦, 步高0.35(<=0.4可直接走上坡面)
-    --   * 每层参与碰撞: 可站立/行走上坡面, 顶层为屋脊; 底层盖住墙顶, 屋内不漏顶
-    --   * 底层外扩到 w+2.4/d+2.4, 呈屋檐出挑; 逐层交替青瓦色, 顶层深色屋脊
-    --   * well(楼梯井, 可选): 挖穿檐口与所有瓦层(每层收缩每侧仅 2.0, 边带窄于玩家
-    --     方柱直径 2.0, 沿墙的梯在高位必与上层瓦重叠, 故井须贯穿全部层),
-    --     否则玩家头顶会被实心屋顶挡住; 井口尺寸须含身体半径余量(见 houseStairs)
-    --   * 上层井逐层向东/向南扩大 2.0(方柱直径): 出井先站上底层顶(4.85), 再向南
-    --     跨上第二层(5.2)...; 若各层井边齐平, 出井/南上瞬间同时触及上下两层,
-    --     CanStandAt 拒绝抬升; 扩大后各层东/南段错开 2.0, 逐级触发上台阶
-    local function tiledRoof(x, z, w, d, h, well)
-        addBoxWithWell(x, h + 0.15, z, w + 2.4, 0.3, d + 2.4, M_EAVE, well) -- 檐口木枋
-        local bw, bd = w + 2.4, d + 2.4
-        local layer = 0
-        while true do
-            layer = layer + 1
-            local isTop = bw <= 8.4 and bd <= 6.4
-            local color = isTop and M_RIDGE or ((layer % 2 == 0) and M_TILE2 or M_TILE)
-            -- 底层贴檐口顶(h+0.3), 之后每层抬升0.35
-            local layerWell = well
-            if layer > 1 and well ~= nil then
-                layerWell = { x1 = well.x1, x2 = well.x2 + (layer - 1) * 2.0, z1 = well.z1, z2 = well.z2 + (layer - 1) * 2.0 }
-            end
-            addBoxWithWell(x, h + 0.3 + 0.175 + (layer - 1) * 0.35, z, bw, 0.35, bd, color, layerWell)
-            if isTop then break end
-            bw, bd = bw - 4.0, bd - 4.0
-        end
-    end
-
-    -- 房内楼梯: 沿北墙(T)内侧由西向东拾级而上, 通往屋顶底层顶面
-    --   * 台阶为自地面实心盒(顶高逐级 +0.35, 13 级至 4.55), 最后一跃 +0.30 至屋顶底层顶 4.85
-    --     均 <= MAX_STEP_HEIGHT(0.4), 全程可直接走上去; 踏步深 0.8, 宽 2.6
-    --   * 梯宽/走向约束: 玩家碰撞体为半径 1.0 的方柱, 中心须距北墙 >=1.35;
-    --     每层收缩每侧仅 2.0, 底层/第二层间 2.0 宽北带被北墙挤占、方柱放不下,
-    --     故中心取 T+2.2(距北墙 2.2, 行走时身体投影 T+1.2~T+3.2 不触墙),
-    --     高位靠贯穿全部瓦层的井(见 tiledRoof)获得净空; 顶级向东出井时
-    --     各层东段齐平于井边, 身体投影先触各层东段、不会先撞上层瓦
-    --   * 西端留白: 上台阶的 CanStandAt 会拒绝"后级台阶仍在身体投影内"的抬升,
-    --     故梯体西端距西墙内面 2.4, 使首次接触首级时身体投影尚未触及次级
-    --   * 楼梯井 = 梯体 XZ 向外扩 1.0(身体半径) 的矩形; 井内挖檐口+底层, 顶级
-    --     (4.55) 经井口直接走上相邻屋顶底层顶(4.85), 再沿 0.35 坡面走到屋脊
-    --   * 井东端预留 1.0 余量给身体投影, 梯体东端距井边 1.0, 不会从井口横向掉出
-    --@return table 楼梯井 {x1,x2,z1,z2} (供 tiledRoof 挖井)
-    local function houseStairs(x, z, w, d, h)
-        local T = z - d / 2
-        local tread, rise = 0.8, 0.35
-        local steps = 13 -- 顶级高 4.55; 再走上屋顶底层顶 4.85 (差 0.30)
-        local flightLen = steps * tread -- 10.4
-        -- 梯体西端: 离西墙内面 2.4, 梯宽 2.6 居中于 T+2.2
-        local x0 = (x - w / 2) + 0.35 + 2.4
-        local zc = T + 2.2
+    -- 沿 Z 方向楼梯: 最高级贴近 platformEdgeZ, dir=-1 向 -Z 延伸 / dir=+1 向 +Z 延伸
+    local function stairsZ(cx, width, platformEdgeZ, dir, steps, rise, tread, color)
         for i = 1, steps do
             local top = i * rise
-            -- 实心盒: 底 0, 顶 top, 中心 x 沿梯轴递进, z 居中
-            addBox(x0 + (i - 0.5) * tread, top / 2, zc, tread, top, 2.6, M_EAVE)
-        end
-        return {
-            x1 = x0 - 1.0, x2 = x0 + flightLen + 1.0,
-            z1 = zc - 1.0 - 1.3, z2 = zc + 1.0 + 1.3,
-        }
-    end
-
-    -- 瓦房: 白墙四墙 + 青瓦坡顶; 只留一个门(doorDir: "n"/"s"/"e"/"w", 朝向中心广场),
-    --   每面墙开两个大窗(宽3.4, 高1.1~3.5, 窗台高1.1), 门墙的窗分布在门两侧
-    local function building(x, z, w, d, h, color, doorDir)
-        local t, gap = 0.7, 3.0
-        local WIN_W, WIN_Y1, WIN_Y2 = 3.4, 1.1, 3.5
-        local L, R = x - w / 2, x + w / 2
-        local T, B = z - d / 2, z + d / 2
-        -- 沿墙轴放置两个窗: 中心 ±(墙长/4), 门墙再在中心加全高门洞
-        local function openingsAlong(center, len, withDoor)
-            local off = len / 4
-            local ops = {
-                { c = center - off, w = WIN_W, y1 = WIN_Y1, y2 = WIN_Y2 },
-                { c = center + off, w = WIN_W, y1 = WIN_Y1, y2 = WIN_Y2 },
-            }
-            if withDoor then ops[#ops + 1] = { c = center, w = gap, y1 = 0, y2 = h } end
-            return ops
-        end
-        wallHOpen(L, R, T, h, t, color, openingsAlong(x, w, doorDir == "n"))
-        wallHOpen(L, R, B, h, t, color, openingsAlong(x, w, doorDir == "s"))
-        wallVOpen(T, B, L, h, t, color, openingsAlong(z, d, doorDir == "w"))
-        wallVOpen(T, B, R, h, t, color, openingsAlong(z, d, doorDir == "e"))
-        -- 房内楼梯(北墙内侧)先建, 再以其楼梯井挖屋顶檐口/底层
-        local well = houseStairs(x, z, w, d, h)
-        tiledRoof(x, z, w, d, h, well)
-    end
-
-    -- ---- 1. 边界围墙(可打，不可翻越) ----
-    local WALL_H = 4.5
-    wallH(-58, 58, -58, WALL_H, 1.0, M_WALL, true) -- 北
-    wallH(-58, 58, 58, WALL_H, 1.0, M_WALL, true) -- 南
-    wallV(-58, 58, -58, WALL_H, 1.0, M_WALL, true) -- 西
-    wallV(-58, 58, 58, WALL_H, 1.0, M_WALL, true) -- 东
-
-    -- ---- 2. 四个象限瓦房(白墙青瓦, 每房只留一个门朝向中心广场, 每面墙开两个大窗) ----
-    building(-32, -30, 26, 24, 4.2, M_HOUSE_WALL, "e") -- A 西北(东墙开门)
-    building(32, -30, 26, 24, 4.2, M_HOUSE_WALL2, "w") -- B 东北(西墙开门)
-    building(-32, 30, 26, 24, 4.2, M_HOUSE_WALL2, "e") -- C 西南(东墙开门)
-    building(32, 30, 26, 24, 4.2, M_HOUSE_WALL, "w") -- D 东南(西墙开门)
-
-    -- ---- 3. 四角哨塔(地标+掩体) ----
-    addBox(-51, 3.5, -51, 3.5, 7, 3.5, M_TOWER)
-    addBox(51, 3.5, -51, 3.5, 7, 3.5, M_TOWER)
-    addBox(-51, 3.5, 51, 3.5, 7, 3.5, M_TOWER)
-    addBox(51, 3.5, 51, 3.5, 7, 3.5, M_TOWER)
-
-    -- ---- 4. 中央广场掩体(出生点(0,0)保持开阔) ----
-    for _, cz in ipairs({ 5, -5 }) do
-        for _, cx in ipairs({ 5, -5 }) do
-            addBox(cx, 1.2, cz, 2.4, 2.4, 2.4, M_CRATE) -- 木箱四角
+            local dist = (steps - i + 0.5) * tread
+            addBox(cx, top / 2, platformEdgeZ + dir * dist, width, top, tread, color)
         end
     end
-    for _, cz in ipairs({ 13, -13 }) do
-        for _, cx in ipairs({ 13, -13 }) do
-            addBox(cx, 1.75, cz, 1.8, 3.5, 1.8, M_CRATE2) -- 立柱外围
+    -- 沿 X 方向楼梯: 最高级贴近 platformEdgeX, dir=-1 向 -X 延伸 / dir=+1 向 +X 延伸
+    local function stairsX(cz, width, platformEdgeX, dir, steps, rise, tread, color)
+        for i = 1, steps do
+            local top = i * rise
+            local dist = (steps - i + 0.5) * tread
+            addBox(platformEdgeX + dir * dist, top / 2, cz, tread, top, width, color)
         end
     end
 
-    -- ---- 5. 建筑间过道掩体墙(中央留缺口通行) ----
-    local ALLEY_H, ALLEY_T, ALLEY_GAP = 3.0, 0.7, 5.0
-    -- 东西向墙(z=±30)原先沿门线(x=±19)直压门前, 出门即撞墙:
-    --   改为门前留 8.0 宽空地(门墙外 4.0 米转向空间), 墙实际只剩 -15~-2.5 与 2.5~15 两段
-    local function alleyH(z)
-        wallHOpen(-19, 19, z, ALLEY_H, ALLEY_T, M_COVER, {
-            { c = -19, w = 8.0, y1 = 0, y2 = ALLEY_H }, -- A/C 东门门前空地
-            { c = 0, w = ALLEY_GAP, y1 = 0, y2 = ALLEY_H }, -- 中央缺口
-            { c = 19, w = 8.0, y1 = 0, y2 = ALLEY_H }, -- B/D 西门门前空地
-        })
+    -- 地面薄层(纯装饰, 不参与碰撞, y=0 地面仍由物理地面支撑)
+    local function groundPatch(x, z, w, d, yTop, color)
+        addBox(x, yTop / 2, z, w, yTop, d, color, false)
     end
-    alleyH(-30) -- A-B 之间(东西向)
-    alleyH(30) -- C-D 之间
-    wallVGap(-19, 19, -30, 0, ALLEY_GAP, ALLEY_H, ALLEY_T, M_COVER) -- A-C 之间(南北向, 不挡门)
-    wallVGap(-19, 19, 30, 0, ALLEY_GAP, ALLEY_H, ALLEY_T, M_COVER) -- B-D 之间
+    -- 地面/路面标线薄片
+    local function decal(x, z, w, d, yCenter, color)
+        addBox(x, yCenter, z, w, 0.01, d, color, false)
+    end
 
-    -- ---- 6. 散落集装箱/木箱掩体 ----
-    addBox(-24, 1.25, -12, 5, 2.5, 2.5, M_CRATE2) -- A 东南侧
-    addBox(24, 1.25, -12, 5, 2.5, 2.5, M_CRATE2) -- B 西南侧
-    addBox(-24, 1.25, 12, 5, 2.5, 2.5, M_CRATE2) -- C 东北侧
-    addBox(24, 1.25, 12, 5, 2.5, 2.5, M_CRATE2) -- D 西北侧
-    addBox(-40, 0.9, -8, 2.4, 1.8, 2.4, M_CRATE) -- 西侧过道
-    addBox(40, 0.9, -8, 2.4, 1.8, 2.4, M_CRATE) -- 东侧过道
-    addBox(-40, 0.9, 8, 2.4, 1.8, 2.4, M_CRATE)
-    addBox(40, 0.9, 8, 2.4, 1.8, 2.4, M_CRATE)
+    -- 行道树 / 路灯(树冠与灯头为装饰)
+    local function tree(x, z)
+        addBox(x, 1.6, z, 0.6, 3.2, 0.6, C_TRUNK)
+        addBox(x, 4.6, z, 2.8, 2.8, 2.8, C_LEAF, false)
+    end
+    local function lamp(x, z)
+        addBox(x, 2.2, z, 0.35, 4.4, 0.35, 0x3a3f46, false)
+        addBox(x, 4.55, z, 0.9, 0.35, 0.9, 0xe8d27a, false)
+    end
 
-    -- ---- 7. 床(可上床睡觉, 一床一人; 不阻挡移动, 服务器权威占用) ----
-    -- 放在四个象限建筑内, 远离中央出生点
-    -- 注意: 四房楼梯都在北墙内侧(梯体 z = 房心-11.1~-8.5, 井 z = 房心-12.1~-7.5),
-    -- 故床一律避开北墙: A/B 床放南墙内侧(z = 房心+9.7, 床边距南墙内面 0.15),
-    -- C/D 床同理放南墙内侧; 这样床与楼梯井在 z 方向间隔约 17 米, 不重叠不贴近
+    -- ---- 1. 地面铺装与道路 (薄片装饰, 不参与碰撞, 物理地面仍为 y=0) ----
+    groundPatch(0, 8, 236, 262, 0.02, 0xa8a49c) -- 全图基础地面
+    groundPatch(0, -91, 104, 26, 0.04, 0xc8c2b5) -- 天安门前广场
+    groundPatch(0, 13.5, 102, 153, 0.05, C_STONE) -- 天安门广场铺装(南起 z=-63, 北至 z=90)
+    groundPatch(0, 13.5, 12, 151, 0.065, 0xc0b7a5) -- 广场中轴仪式铺装带
+
+    -- 道路: 长安街(东西向) + 广场东西两侧路 + 南侧正阳门大街(东西向)
+    groundPatch(0, -71, 234, 14, 0.06, C_ASPHALT) -- 长安街
+    groundPatch(-57, 13, 8, 154, 0.06, C_ASPHALT) -- 广场西侧路
+    groundPatch(57, 13, 8, 154, 0.06, C_ASPHALT) -- 广场东侧路
+    groundPatch(0, 96, 234, 12, 0.06, C_ASPHALT) -- 正阳门大街
+
+    -- 道路标线: 黄色中心线 + 白色虚线
+    decal(0, -71, 232, 0.3, 0.071, C_LANE_YELLOW)
+    for x = -108, 108, 12 do
+        decal(x, -74.5, 4.5, 0.18, 0.071, C_LANE_WHITE)
+        decal(x, -67.5, 4.5, 0.18, 0.071, C_LANE_WHITE)
+    end
+    decal(-57, 13, 0.3, 152, 0.071, C_LANE_YELLOW)
+    decal(57, 13, 0.3, 152, 0.071, C_LANE_YELLOW)
+    decal(0, 96, 232, 0.3, 0.071, C_LANE_YELLOW)
+    for x = -108, 108, 12 do
+        decal(x, 93.5, 4.5, 0.18, 0.071, C_LANE_WHITE)
+        decal(x, 98.5, 4.5, 0.18, 0.071, C_LANE_WHITE)
+    end
+
+    -- 广场东西两侧绿化带 + 行道树 + 路灯
+    groundPatch(-46.5, 25, 7, 114, 0.08, C_GRASS)
+    groundPatch(46.5, 25, 7, 114, 0.08, C_GRASS)
+    for z = -28, 80, 12 do
+        tree(-46.5, z)
+        tree(46.5, z)
+    end
+    for z = -8, 82, 18 do
+        lamp(-41.5, z)
+        lamp(41.5, z)
+    end
+
+    -- ---- 2. 天安门城台/城楼 (北侧, z -104 ~ -88) ----
+    local GATE_Z = -96
+    local gateOpenings = {
+        { c = -26, w = 4.2, y1 = 0, y2 = 5.4 }, { c = -13, w = 4.6, y1 = 0, y2 = 5.4 },
+        { c = 0, w = 5.4, y1 = 0, y2 = 6.0 }, { c = 13, w = 4.6, y1 = 0, y2 = 5.4 },
+        { c = 26, w = 4.2, y1 = 0, y2 = 5.4 }
+    }
+    -- 城台四面红墙(南北面开五个门洞), 墙高 8.8, 上铺 1.0 厚城台板至 9.8
+    wallHOpen(-36, 36, -88.6, 8.8, 1.2, C_RED_WALL, gateOpenings) -- 南面(正面)
+    wallHOpen(-36, 36, -103.4, 8.8, 1.2, C_RED_WALL, gateOpenings) -- 北面(背面)
+    wallV(-104, -88, -35.4, 8.8, 1.2, C_RED_WALL)
+    wallV(-104, -88, 35.4, 8.8, 1.2, C_RED_WALL)
+    -- 门洞之间的实心墩台(分隔五条门洞)与两侧实心段
+    addBox(-19.6, 4.4, GATE_Z, 8.6, 8.8, 13.6, C_RED_DARK)
+    addBox(-6.7, 4.4, GATE_Z, 8.0, 8.8, 13.6, C_RED_DARK)
+    addBox(6.7, 4.4, GATE_Z, 8.0, 8.8, 13.6, C_RED_DARK)
+    addBox(19.6, 4.4, GATE_Z, 8.6, 8.8, 13.6, C_RED_DARK)
+    addBox(-31.45, 4.4, GATE_Z, 6.7, 8.8, 13.6, C_RED_WALL)
+    addBox(31.45, 4.4, GATE_Z, 6.7, 8.8, 13.6, C_RED_WALL)
+    -- 城台顶板(可站立, 宽 72 x 深 16, 顶面 y=9.8)
+    addBox(0, 9.3, GATE_Z, 72, 1.0, 16, C_MARBLE)
+    -- 城台边缘汉白玉栏杆(装饰, 北侧中央留楼梯口)
+    addBox(0, 10.25, -88.15, 72, 0.9, 0.25, C_MARBLE, false)
+    addBox(-35.85, 10.25, GATE_Z, 0.25, 0.9, 15.7, C_MARBLE, false)
+    addBox(35.85, 10.25, GATE_Z, 0.25, 0.9, 15.7, C_MARBLE, false)
+    addBox(-19.5, 10.25, -103.85, 33, 0.9, 0.25, C_MARBLE, false)
+    addBox(19.5, 10.25, -103.85, 33, 0.9, 0.25, C_MARBLE, false)
+    -- 城台北侧登城石阶: 28 级, 每级高 0.35 (顶层 9.8 与城台齐平), 宽 6
+    stairsZ(0, 6, -104, -1, 28, 0.35, 0.6, C_MARBLE)
+
+    -- 城楼主体(红墙) + 前廊柱 + 门窗/匾额
+    addBox(0, 13.4, -95, 42, 7.2, 10, C_RED_WALL) -- 城楼主体 y 9.8 ~ 17.0
+    for _, cx in ipairs({ -18, -13, -8, -3, 3, 8, 13, 18 }) do
+        addBox(cx, 13.4, -89.0, 1.0, 7.2, 1.0, 0xb23a2c) -- 前廊红柱
+    end
+    addBox(0, 12.0, -89.95, 5.0, 4.4, 0.12, 0x5a1c19, false) -- 中央大门
+    addBox(-11, 13.2, -89.95, 7.0, 2.8, 0.12, C_GOLD_TILE2, false) -- 两侧窗
+    addBox(11, 13.2, -89.95, 7.0, 2.8, 0.12, C_GOLD_TILE2, false)
+    addBox(0, 15.5, -89.90, 11.0, 2.2, 0.10, 0xd4af37, false) -- 匾额金框
+    addBox(0, 15.5, -89.86, 10.0, 1.6, 0.10, 0x2b3f6b, false) -- 匾额蓝底
+
+    -- 城楼重檐黄琉璃瓦屋顶
+    addBox(0, 17.25, -95, 50, 0.5, 18, C_GOLD_RIDGE) -- 下层檐口
+    addBox(0, 17.70, -95, 48, 0.4, 16, C_GOLD_TILE)
+    addBox(0, 18.15, -95, 44, 0.5, 14, C_GOLD_TILE2)
+    addBox(0, 19.50, -95, 38, 2.2, 10, C_RED_WALL) -- 重檐间红墙
+    addBox(0, 20.85, -95, 44, 0.5, 14, C_GOLD_RIDGE) -- 上层檐口
+    addBox(0, 21.30, -95, 40, 0.4, 12, C_GOLD_TILE)
+    addBox(0, 21.75, -95, 34, 0.5, 9, C_GOLD_TILE2)
+    addBox(0, 22.20, -95, 28, 0.4, 6, C_GOLD_TILE)
+    addBox(0, 22.70, -95, 20, 0.6, 1.6, C_GOLD_RIDGE) -- 正脊
+
+    -- ---- 3. 金水河/金水桥/华表/石狮 ----
+    addBox(0, 0.04, -82.5, 88, 0.08, 5, C_WATER, false) -- 金水河水面
+    addBox(0, 0.15, -85.2, 90, 0.3, 0.5, C_MARBLE) -- 北岸
+    addBox(0, 0.15, -79.8, 90, 0.3, 0.5, C_MARBLE) -- 南岸
+    addBox(-44.25, 0.15, -82.5, 0.5, 0.3, 5.4, C_MARBLE)
+    addBox(44.25, 0.15, -82.5, 0.5, 0.3, 5.4, C_MARBLE)
+    for _, br in ipairs({ { 0, 6.4 }, { -12, 5.0 }, { 12, 5.0 }, { -24, 4.2 }, { 24, 4.2 } }) do
+        local cx, bw = br[1], br[2]
+        addBox(cx, 0.18, -82.5, bw, 0.36, 6.6, C_MARBLE) -- 桥面
+        local rx = bw / 2 - 0.15
+        addBox(cx - rx, 0.755, -82.5, 0.25, 0.79, 6.3, C_MARBLE) -- 桥栏
+        addBox(cx + rx, 0.755, -82.5, 0.25, 0.79, 6.3, C_MARBLE)
+    end
+    for _, hx in ipairs({ -17, 17 }) do -- 华表一对
+        addBox(hx, 0.5, -86.6, 2.2, 1.0, 2.2, C_MARBLE)
+        addBox(hx, 4.0, -86.6, 0.8, 6.0, 0.8, C_MARBLE)
+        addBox(hx, 6.4, -86.6, 2.6, 0.45, 0.7, C_MARBLE)
+        addBox(hx, 7.35, -86.6, 1.0, 0.7, 1.0, C_MARBLE)
+    end
+    for _, lx in ipairs({ -30, 30 }) do -- 石狮一对
+        addBox(lx, 0.4, -86.6, 2.2, 0.8, 2.0, 0xb9b4a8)
+        addBox(lx, 1.4, -86.6, 1.4, 1.2, 1.6, 0x8e897e)
+        addBox(lx, 2.25, -86.6, 1.0, 0.9, 1.0, 0x8e897e)
+    end
+
+    -- ---- 4. 国旗杆与升旗台 (广场北部 z=-52) ----
+    addBox(0, 0.18, -52, 10, 0.36, 10, C_MARBLE) -- 下层台
+    addBox(0, 0.54, -52, 7, 0.36, 7, C_MARBLE) -- 上层台
+    addBox(0, 1.02, -52, 2.2, 0.6, 2.2, C_STONE_DARK) -- 旗杆座
+    addBox(0, 14.32, -52, 0.36, 26.0, 0.36, 0xd8d8d2) -- 旗杆 y 1.32~27.32
+    addBox(2.5, 24.8, -52, 5.0, 3.0, 0.08, 0xd82b1e, false) -- 红旗(装饰)
+
+    -- ---- 5. 人民英雄纪念碑 (广场中央偏北, 中心 z=-28) ----
+    addBox(0, 0.6, -28, 14, 1.2, 14, C_GRANITE) -- 一层台座 顶 1.2
+    stairsZ(0, 6, -35, -1, 4, 0.3, 0.8, C_STONE_DARK) -- 北侧台阶
+    stairsZ(0, 6, -21, 1, 4, 0.3, 0.8, C_STONE_DARK) -- 南侧台阶(朝向出生点)
+    addBox(0, 1.6, -28, 10, 0.8, 10, C_MARBLE) -- 二层台座 顶 2.0
+    addBox(0, 2.3, -28, 5.4, 0.6, 5.4, C_GRANITE) -- 碑座 顶 2.6
+    addBox(0, 14.3, -28, 3.8, 23.4, 3.8, C_MARBLE) -- 碑身 y 2.6~26.0
+    addBox(0, 26.25, -28, 4.6, 0.5, 4.6, C_MARBLE) -- 碑顶檐
+    addBox(0, 26.9, -28, 2.6, 0.8, 2.6, C_MARBLE) -- 碑顶
+    addBox(0, 13.0, -26.05, 1.8, 8.0, 0.1, 0xd4af37, false) -- 正面碑文(装饰)
+    addBox(0, 13.0, -29.95, 1.8, 8.0, 0.1, 0xd4af37, false) -- 背面碑文(装饰)
+
+    -- ---- 6. 西侧: 人民大会堂 (中空可进入, x -114 ~ -66, z -58 ~ 64) ----
+    local facadeOpenings = {
+        { c = -45, w = 4.5, y1 = 4, y2 = 12 }, { c = -25, w = 7.0, y1 = 0, y2 = 8 },
+        { c = -12, w = 4.5, y1 = 4, y2 = 12 }, { c = 3, w = 12.0, y1 = 0, y2 = 10 },
+        { c = 15, w = 4.5, y1 = 4, y2 = 12 }, { c = 31, w = 7.0, y1 = 0, y2 = 8 }, { c = 45, w = 4.5, y1 = 4, y2 = 12 }
+    }
+    local backOpenings = {
+        { c = -45, w = 5.0, y1 = 4, y2 = 12 }, { c = -27, w = 5.0, y1 = 4, y2 = 12 },
+        { c = -9, w = 5.0, y1 = 4, y2 = 12 }, { c = 0, w = 6.0, y1 = 0, y2 = 8 }, { c = 9, w = 5.0, y1 = 4, y2 = 12 },
+        { c = 27, w = 5.0, y1 = 4, y2 = 12 }, { c = 45, w = 5.0, y1 = 4, y2 = 12 }
+    }
+    local sideOpeningsHall = {
+        { c = -106, w = 5.0, y1 = 4, y2 = 12 }, { c = -90, w = 6.0, y1 = 0, y2 = 8 },
+        { c = -74, w = 5.0, y1 = 4, y2 = 12 }
+    }
+    wallVOpen(-58, 64, -66, 18, 1.4, 0xd8ceb9, facadeOpenings) -- 东立面(朝向广场)
+    wallVOpen(-58, 64, -114, 18, 1.4, 0xd8ceb9, backOpenings) -- 西立面
+    wallHOpen(-114, -66, -58, 18, 1.4, 0xd8ceb9, sideOpeningsHall) -- 北立面
+    wallHOpen(-114, -66, 64, 18, 1.4, 0xd8ceb9, sideOpeningsHall) -- 南立面
+    for _, iz in ipairs({ -42, -14, 14, 42 }) do -- 室内红柱
+        addBox(-90, 9.0, iz, 1.6, 18, 1.6, 0xb23a2c)
+    end
+    -- 东侧柱廊(12 根巨柱) + 门廊檐部
+    for i = 0, 11 do
+        addBox(-63, 7.6, -48 + i * 9, 1.6, 15.2, 1.6, C_COLUMN)
+    end
+    addBox(-64.5, 16.6, 3, 7.0, 2.8, 114, 0xd4ccb8)
+    -- 屋顶(两层)
+    addBox(-88.5, 18.9, 3, 54, 1.8, 128, C_GREY_WALL)
+    addBox(-90, 20.6, 3, 36, 1.6, 86, 0x817f79)
+    addBox(-90, 21.8, 3, 24, 0.8, 50, 0x8e8c85)
+
+    -- ---- 7. 东侧: 中国国家博物馆 (中空可进入, x 66 ~ 114, z -58 ~ 64) ----
+    wallVOpen(-58, 64, 66, 18, 1.4, 0xd0c8b6, facadeOpenings) -- 西立面(朝向广场)
+    wallVOpen(-58, 64, 114, 18, 1.4, 0xd0c8b6, backOpenings) -- 东立面
+    wallHOpen(66, 114, -58, 18, 1.4, 0xd0c8b6, sideOpeningsHall) -- 北立面
+    wallHOpen(66, 114, 64, 18, 1.4, 0xd0c8b6, sideOpeningsHall) -- 南立面
+    for _, iz in ipairs({ -42, -14, 14, 42 }) do -- 室内石柱
+        addBox(90, 9.0, iz, 1.6, 18, 1.6, C_COLUMN)
+    end
+    -- 西侧柱廊(12 根巨柱) + 门廊檐部
+    for i = 0, 11 do
+        addBox(63, 7.6, -48 + i * 9, 1.6, 15.2, 1.6, C_COLUMN)
+    end
+    addBox(64.5, 16.6, 3, 7.0, 2.8, 114, 0xd4ccb8)
+    -- 屋顶(两层)
+    addBox(88.5, 18.9, 3, 54, 1.8, 128, C_GREY_WALL)
+    addBox(90, 20.6, 3, 36, 1.6, 86, 0x817f79)
+    addBox(90, 21.8, 3, 24, 0.8, 50, 0x8e8c85)
+
+    -- ---- 8. 毛主席纪念堂 (广场南部, 中心 z=38) ----
+    addBox(0, 0.6, 38, 38, 1.2, 30, C_GRANITE) -- 台基 38x30 顶 1.2
+    stairsZ(0, 14, 23, -1, 4, 0.3, 0.8, C_STONE_DARK) -- 北侧台阶(朝向广场)
+    stairsZ(0, 14, 53, 1, 4, 0.3, 0.8, C_STONE_DARK) -- 南侧台阶
+    addBox(0, 6.2, 38, 30, 10, 22, C_GRANITE) -- 主体 y 1.2~11.2
+    -- 四周柱廊(22 根方柱)
+    for _, cz in ipairs({ 27.5, 31.5, 35.5, 39.5, 43.5, 47.5 }) do
+        addBox(-17, 5.3, cz, 1.2, 8.2, 1.2, C_COLUMN)
+        addBox(17, 5.3, cz, 1.2, 8.2, 1.2, C_COLUMN)
+    end
+    for _, cx in ipairs({ -13, -6.5, 0, 6.5, 13 }) do
+        addBox(cx, 5.3, 26.5, 1.2, 8.2, 1.2, C_COLUMN)
+        addBox(cx, 5.3, 49.5, 1.2, 8.2, 1.2, C_COLUMN)
+    end
+    -- 檐部与三层台顶屋面
+    addBox(0, 10.1, 38, 36, 1.4, 28, 0xc9c3b6)
+    addBox(0, 11.4, 38, 34, 1.2, 26, 0xc2bcaf)
+    addBox(0, 12.6, 38, 28, 1.2, 18, 0xb5afa2)
+    addBox(0, 13.6, 38, 20, 0.8, 12, 0xa8a295)
+    -- 南北门扇(装饰)与红色徽记
+    for _, zFace in ipairs({ 26.95, 49.05 }) do
+        addBox(-8, 4.2, zFace, 4.5, 6.0, 0.1, 0x40352a, false)
+        addBox(0, 4.2, zFace, 4.5, 6.0, 0.1, 0x40352a, false)
+        addBox(8, 4.2, zFace, 4.5, 6.0, 0.1, 0x40352a, false)
+    end
+    addBox(0, 9.0, 26.93, 3.0, 1.4, 0.12, 0xc62b22, false)
+    addBox(0, 9.0, 49.07, 3.0, 1.4, 0.12, 0xc62b22, false)
+
+    -- ---- 9. 正阳门城楼 (南侧, 中心 z=113) ----
+    local QM_Z = 113
+    local qmOpenings = {
+        { c = -8, w = 4.2, y1 = 0, y2 = 5.2 }, { c = 0, w = 5.2, y1 = 0, y2 = 5.8 },
+        { c = 8, w = 4.2, y1 = 0, y2 = 5.2 }
+    }
+    wallHOpen(-24, 24, 106.6, 8.8, 1.2, C_RED_WALL, qmOpenings) -- 北面(朝广场)
+    wallHOpen(-24, 24, 119.4, 8.8, 1.2, C_RED_WALL, qmOpenings) -- 南面
+    wallV(106, 120, -23.4, 8.8, 1.2, C_RED_WALL)
+    wallV(106, 120, 23.4, 8.8, 1.2, C_RED_WALL)
+    addBox(-4.25, 4.4, QM_Z, 3.3, 8.8, 11.6, C_RED_DARK)
+    addBox(4.25, 4.4, QM_Z, 3.3, 8.8, 11.6, C_RED_DARK)
+    addBox(-16.45, 4.4, QM_Z, 12.7, 8.8, 11.6, C_RED_WALL)
+    addBox(16.45, 4.4, QM_Z, 12.7, 8.8, 11.6, C_RED_WALL)
+    addBox(0, 9.3, QM_Z, 50, 1.0, 16, C_MARBLE) -- 城台顶 9.8
+    addBox(0, 13.1, QM_Z, 34, 6.6, 9, C_RED_WALL) -- 城楼主体 y 9.8~16.4
+    for _, cx in ipairs({ -13, -8, -3, 3, 8, 13 }) do
+        addBox(cx, 13.1, 108.0, 0.9, 6.6, 0.9, 0xb23a2c) -- 前廊红柱
+    end
+    addBox(0, 12.0, 108.45, 4.2, 3.8, 0.1, 0x5a1c19, false) -- 门扇
+    -- 城楼重檐青灰瓦屋顶
+    addBox(0, 16.65, QM_Z, 42, 0.5, 16, C_GREY_RIDGE)
+    addBox(0, 17.10, QM_Z, 40, 0.4, 14, C_GREY_TILE)
+    addBox(0, 17.55, QM_Z, 36, 0.5, 12, C_GREY_TILE2)
+    addBox(0, 18.70, QM_Z, 30, 1.8, 8, C_RED_WALL)
+    addBox(0, 19.85, QM_Z, 36, 0.5, 12, C_GREY_RIDGE)
+    addBox(0, 20.30, QM_Z, 32, 0.4, 10, C_GREY_TILE)
+    addBox(0, 20.75, QM_Z, 26, 0.5, 7, C_GREY_TILE2)
+    addBox(0, 21.20, QM_Z, 20, 0.4, 4.5, C_GREY_TILE)
+    addBox(0, 21.70, QM_Z, 14, 0.6, 1.4, C_GREY_RIDGE)
+
+    -- ---- 10. 正阳门箭楼 (最南端, 中心 z=131) ----
+    addBox(0, 4.5, 131, 40, 9.0, 10, 0x8c8f92) -- 箭楼台基
+    addBox(0, 9.3, 131, 42, 0.6, 11.5, 0x9ea1a3) -- 台顶 9.6
+    addBox(0, 14.4, 131, 34, 9.6, 7, 0x9a9d9e) -- 箭楼主体 y 9.6~19.2
+    for _, rx in ipairs({ -12, -6, 0, 6, 12 }) do
+        for _, ry in ipairs({ 12.0, 14.5, 17.0 }) do
+            addBox(rx, ry, 127.45, 1.4, 1.8, 0.08, C_WINDOW, false) -- 箭窗
+            addBox(rx, ry, 134.55, 1.4, 1.8, 0.08, C_WINDOW, false)
+        end
+    end
+    -- 箭楼青灰瓦攒尖顶
+    addBox(0, 19.5, 131, 40, 0.6, 11, C_GREY_RIDGE)
+    addBox(0, 20.05, 131, 38, 0.5, 10, C_GREY_TILE)
+    addBox(0, 20.55, 131, 34, 0.5, 8, C_GREY_TILE2)
+    addBox(0, 21.05, 131, 28, 0.5, 6, C_GREY_TILE)
+    addBox(0, 21.6, 131, 22, 0.6, 1.4, C_GREY_RIDGE)
+
+    -- ---- 11. 地图边界围墙(可打, 不可翻越) ----
+    local WALL_H = 6.0
+    local WALL_T = 1.2
+    local C_BOUNDARY = 0x6d7178
+    wallH(-118, 118, -123, WALL_H, WALL_T, C_BOUNDARY, true) -- 北
+    wallH(-118, 118, 139, WALL_H, WALL_T, C_BOUNDARY, true) -- 南
+    wallV(-123, 139, -118, WALL_H, WALL_T, C_BOUNDARY, true) -- 西
+    wallV(-123, 139, 118, WALL_H, WALL_T, C_BOUNDARY, true) -- 东
+
+    -- ---- 12. 床(可上床睡觉, 一床一人; 放在大会堂/博物馆室内, 从广场侧门进入) ----
     ---@type table<integer, Map3DBedConfig>
     local beds = {}
-    local M_BED = 0x7a5c3e                                                                     -- 床 暖棕
-    beds[#beds + 1] = { x = -32, z = -20.3, w = 2.2, d = 3.6, rotY = 0, color = M_BED }       -- A 西北建筑(靠南墙)
-    beds[#beds + 1] = { x = 32, z = -20.3, w = 2.2, d = 3.6, rotY = math.pi, color = M_BED }  -- B 东北建筑(靠南墙)
-    beds[#beds + 1] = { x = -32, z = 38, w = 2.2, d = 3.6, rotY = math.pi / 2, color = M_BED } -- C 西南建筑(床头朝南)
-    beds[#beds + 1] = { x = 32, z = 38, w = 2.2, d = 3.6, rotY = -math.pi / 2, color = M_BED } -- D 东南建筑(床头朝北)
+    beds[#beds + 1] = { x = -103, z = -30, w = 2.2, d = 3.6, rotY = math.pi / 2, color = C_BED }
+    beds[#beds + 1] = { x = -103, z = 30, w = 2.2, d = 3.6, rotY = math.pi / 2, color = C_BED }
+    beds[#beds + 1] = { x = 103, z = -30, w = 2.2, d = 3.6, rotY = -math.pi / 2, color = C_BED }
+    beds[#beds + 1] = { x = 103, z = 30, w = 2.2, d = 3.6, rotY = -math.pi / 2, color = C_BED }
 
-    return { name = "ARENA-4", boxes = boxes, beds = beds }
+    return { name = "TIANANMEN-SQUARE", boxes = boxes, beds = beds }
 end
 
-Map3DMapConfig[4] = buildArena4()
+Map3DMapConfig[4] = buildTiananmenSquare()
 
 --- 获取指定地图的墙体/建筑配置 (没有配置返回nil, 该地图无墙体碰撞)
 ---@param mapId integer
